@@ -13528,7 +13528,7 @@ window.BassPiano=(()=>{
   const low=Math.floor(use[0]/12)*12,high=Math.max(low+23,Math.floor(use.at(-1)/12)*12+11);
   return Array.from({length:high-low+1},(_,i)=>high-i);
  }
- function metrics(){const s=state(),view=$('pianoRollViewport'),gridWidth=Math.max(60,view.clientWidth-58),step=s.step||1,columns=Math.max(1,Math.floor(gridWidth/70)),page=columns*step;return {view,gridWidth,step,page,scale:gridWidth/page,height:Math.max(1,view.clientHeight-$('pianoRollHeader').offsetHeight)};}
+ function metrics(s=state()){const view=$('pianoRollViewport'),gridWidth=Math.max(60,view.clientWidth-58),step=s.step||1,columns=Math.max(1,Math.floor(gridWidth/70)),page=columns*step;return {view,gridWidth,step,page,scale:gridWidth/page,height:Math.max(1,view.clientHeight-$('pianoRollHeader').offsetHeight)};}
  function highlightChord(time){
   for(const el of $('pianoChordRuler').children){
    const current=time>=Number(el.dataset.start)&&time<Number(el.dataset.end);
@@ -13536,7 +13536,7 @@ window.BassPiano=(()=>{
    if(current)el.setAttribute('aria-current','true');else el.removeAttribute('aria-current');
   }
  }
- function ruler(){if(!api)return;const s=state(),{view,gridWidth,step}=metrics(),time=$('pianoTimeRuler'),chords=$('pianoChordRuler'),a=Math.max(0,view.scrollLeft/zoom),b=Math.min(s.duration,a+gridWidth/zoom);
+ function ruler(s,layout){if(!api)return;s??=state();const {view,gridWidth,step}=layout||metrics(s),time=$('pianoTimeRuler'),chords=$('pianoChordRuler'),a=Math.max(0,view.scrollLeft/zoom),b=Math.min(s.duration,a+gridWidth/zoom);
   const sig=[Math.round(view.scrollLeft),step,s.selection,zoom,JSON.stringify(s.chords)].join('|');if(time.dataset.signature===sig){highlightChord(s.time);return;}time.dataset.signature=sig;time.replaceChildren();chords.replaceChildren();
   for(let t=Math.floor(a/step)*step;t<s.duration&&t<=b;t+=step){const btn=document.createElement('button');btn.className='piano-time';btn.textContent=api.fmt(t);btn.title='Select this repeat interval';btn.style.setProperty('left',t*zoom+'px','important');btn.style.setProperty('width',step*zoom+'px','important');btn.classList.toggle('selected',api.selected(t));btn.onclick=()=>{api.select(t);ruler();};time.append(btn);}
   for(const c of s.chords){if(c.end<=a||c.start>=b)continue;const el=document.createElement('div');el.className='piano-chord';el.dataset.start=c.start;el.dataset.end=c.end;const space=(Math.min(c.end,b)-Math.max(a,c.start))*zoom;el.textContent=space>=c.label.length*8+10?c.label:'';el.title=c.label;el.setAttribute('aria-label',c.label);const left=Math.max(c.start,a);el.style.left=left*zoom+'px';el.style.width=Math.max(0,(Math.min(c.end,b)-left)*zoom)+'px';chords.append(el);}
@@ -13544,19 +13544,27 @@ window.BassPiano=(()=>{
  }
  function render(force=false){
   if(!api)return;const s=state(),panel=$('pianoViewPanel');
-  const complete=s.duration>0&&!unfinished();$('pianoAnalyse').disabled=!s.buffer||exporting||(s.busy&&!busy)||(!busy&&complete);$('pianoAnalyse').innerHTML=busy?'Pause<br>checking':(complete?(data.done.some(r=>r.estimated)?'Estimated<br>melody':'Melody<br>ready'):data.done.length?'Continue<br>melody':'Find<br>melody');
+  const analyse=$('pianoAnalyse');
+  const complete=!bassFlow&&s.duration>0&&!unfinished();
+  analyse.disabled=bassFlow||!s.buffer||exporting||(s.busy&&!busy)||(!busy&&complete);
+  let analysisLabel;
+  if(bassFlow){
+   const first=lineNotes()[0];
+   analysisLabel=first?(first.source?.startsWith('estimated-bass')?'Estimated bass':'Bass ready'):s.busy||api.checkingBass?.()?'Finding bass':'No bass notes';
+  }else{
+   analysisLabel=busy?'Pause<br>checking':complete?(data.done.some(r=>r.estimated)?'Estimated<br>melody':'Melody<br>ready'):data.done.length?'Continue<br>melody':'Find<br>melody';
+  }
+  if(analyse.innerHTML!==analysisLabel)analyse.innerHTML=analysisLabel;
   $('pianoUndo').disabled=busy||!undo||exporting;
-  $('pianoSolo').disabled=!lineNotes().length;$('pianoSolo').setAttribute('aria-pressed',String(solo));$('pianoSolo').innerHTML=solo?'Hear<br>song':bassFlow?'Bass<br>only':'Melody<br>only';
+  $('pianoSolo').disabled=!lineNotes().length;$('pianoSolo').setAttribute('aria-pressed',String(solo));const soloLabel=solo?'Hear<br>song':bassFlow?'Bass<br>only':'Melody<br>only';
+  if($('pianoSolo').innerHTML!==soloLabel)$('pianoSolo').innerHTML=soloLabel;
   for(const id of ['pianoPrint','pianoWav','pianoMp3','pianoMidi'])$(id).disabled=!lineNotes().length||exporting||busy;
   $('pianoRecord').disabled=busy||s.busy||exporting;$('pianoExportCancel').hidden=!exporting;
   $('pianoExport').disabled=!s.buffer||!lineNotes().length||exporting||busy;
-  $('pianoExportTitle').textContent=bassFlow?'Export bass':'Export melody';
+  if($('pianoExportTitle').textContent!==(bassFlow?'Export bass':'Export melody'))$('pianoExportTitle').textContent=bassFlow?'Export bass':'Export melody';
   if(panel.hidden)return;
-  if(bassFlow){
-   $('pianoAnalyse').disabled=true;
-   $('pianoAnalyse').textContent=lineNotes().length?(lineNotes()[0].source?.startsWith('estimated-bass')?'Estimated bass':'Bass ready'):s.busy||api.checkingBass()?'Finding bass':'No bass notes';
-  }
-  const {view,gridWidth,page,scale,height,step}=metrics(),canvas=$('pianoRollCanvas'),grid=$('pianoTimeline'),keyboard=$('pianoKeyboard');
+  const layout=metrics(s);
+  const {view,gridWidth,page,scale,height,step}=layout,canvas=$('pianoRollCanvas'),grid=$('pianoTimeline'),keyboard=$('pianoKeyboard');
   const oldStart=view.scrollLeft/zoom;zoom=scale;
   const pages=Math.max(1,Math.ceil(s.duration/page)),width=pages*gridWidth;
   panel.style.setProperty('--piano-visible-width',view.clientWidth+'px');canvas.style.width=(width+58)+'px';canvas.style.height=view.clientHeight+'px';
@@ -13566,7 +13574,7 @@ window.BassPiano=(()=>{
   const start=view.scrollLeft/zoom,end=start+page,keys=fitKeys(lineNotes(),start,end,height,s.transpose),row=height/keys.length,visible=[];
   lineNotes().forEach((n,index)=>{if(n.end>start&&n.start<end)visible.push({...n,index,midi:n.midi+s.transpose});});
   const sig=[bassFlow,keys.join(','),Math.round(height*100),zoom,s.duration,s.transpose,data.notes.length,data.done.length,visible.map(n=>[n.index,n.start,n.end,n.midi]).join(',')].join('|');
-  $('pianoRollCorner').textContent=bassFlow?'Bass':'Vocal';panel.style.setProperty('--piano-row',row+'px');panel.style.setProperty('--piano-label',Math.min(14,Math.max(6,row-1))+'px');
+  if($('pianoRollCorner').textContent!==(bassFlow?'Bass':'Vocal'))$('pianoRollCorner').textContent=bassFlow?'Bass':'Vocal';panel.style.setProperty('--piano-row',row+'px');panel.style.setProperty('--piano-label',Math.min(14,Math.max(6,row-1))+'px');
   if(force||sig!==signature){signature=sig;grid.style.width=width+'px';grid.style.height=height+'px';grid.style.backgroundSize=step*zoom+'px '+row+'px';keyboard.style.height=height+'px';grid.replaceChildren();keyboard.replaceChildren();
    keys.forEach((m,i)=>{const k=document.createElement('button');k.className='piano-key '+(black(m)?'black':'white')+(i&&keys[i-1]-m>1?' pitch-gap':'');k.dataset.midi=m;k.textContent=label(m);k.setAttribute('aria-label','Play '+label(m));k.title='Play '+label(m);k.style.setProperty('top',i*row+'px','important');k.disabled=busy||exporting;k.onclick=()=>void audition(m);keyboard.append(k);});
    visible.forEach(n=>{const index=keys.indexOf(n.midi);if(index<0)return;const btn=document.createElement('button');btn.className='piano-note'+(n.uncertain&&!n.manual?' uncertain':'');const noteWidth=Math.max(5,(Math.min(n.end,end)-Math.max(n.start,start))*zoom);btn.textContent=noteWidth>=28?label(n.midi):'';btn.dataset.index=n.index;btn.dataset.start=n.start;btn.dataset.end=n.end;btn.style.setProperty('left',Math.max(n.start,start)*zoom+'px','important');btn.style.setProperty('top',index*row+1+'px','important');btn.style.setProperty('width',noteWidth+'px','important');btn.title=`${label(n.midi)}, ${n.start.toFixed(2)} to ${n.end.toFixed(2)} seconds. Tap to correct`;btn.setAttribute('aria-label',btn.title);btn.onclick=()=>bassFlow?audition(n.midi):edit(n.index);grid.append(btn);});
@@ -13574,9 +13582,9 @@ window.BassPiano=(()=>{
    const playhead=document.createElement('div');playhead.id='pianoPlayhead';playhead.setAttribute('aria-hidden','true');grid.append(playhead);
    $('pianoTimeRuler').dataset.signature='';
   }
-  const playheadVisible=s.time>=start&&s.time<end;const active=new Set(lineNotes().filter(n=>s.playing&&playheadVisible&&s.time>=n.start&&s.time<n.end).map(n=>n.midi+s.transpose));
+  const playheadVisible=s.time>=start&&s.time<end;const active=new Set(visible.filter(n=>s.playing&&playheadVisible&&s.time>=n.start&&s.time<n.end).map(n=>n.midi));
   panel.querySelectorAll('.piano-note').forEach(el=>el.classList.toggle('active',s.playing&&playheadVisible&&s.time>=+el.dataset.start&&s.time<+el.dataset.end));panel.querySelectorAll('.piano-key').forEach(el=>{el.classList.toggle('active',active.has(+el.dataset.midi));el.classList.toggle('auditioning',auditionPitch===Number(el.dataset.midi));});
-  $('pianoPlayhead').style.left=s.time*zoom+'px';view.scrollTop=0;ruler();
+  $('pianoPlayhead').style.left=s.time*zoom+'px';view.scrollTop=0;ruler(s,layout);
  }
  async function addAtPlayhead(displayPitch,chosenTime=null){
   if(busy||exporting)return;const s=state();if(!s.buffer||!s.duration){void audition(displayPitch);return message('Import a song');}
@@ -13593,7 +13601,8 @@ window.BassPiano=(()=>{
   lineNotes().forEach((n,i)=>{if(n.end<=s.time||n.start>s.time+.18*rate||scheduled.has(i))return;const age=Math.max(0,s.time-n.start)/rate,length=(n.end-n.start)/rate;scheduled.set(i,{end:n.end,voice:player().tone(voice,n.midi+s.transpose,now+Math.max(0,n.start-s.time)/rate,length,sound,age,n.velocity)});});
  }
  async function unlock(extra=[]){voice??=new AudioContext();const selected=playbackSound(),transpose=state().transpose,mine=soundToken;if(voice.state!=='running')await voice.resume();await A().prepare(selected,voice,{notes:[...lineNotes().map(n=>({...n,midi:n.midi+transpose})),...extra]});if(mine!==soundToken||selected!==playbackSound())return false;preparedSound=selected;preparedTranspose=transpose;return true;}
- function setSolo(on){soundToken++;solo=!!on;stopVoices();if(timer)clearInterval(timer);timer=null;api?.solo(solo);if(rollActive){const mine=soundToken;preparedSound='';void unlock().then(ready=>{if(ready&&mine===soundToken)transport();}).catch(()=>{if(mine===soundToken)message('Sound unavailable');});timer=setInterval(transport,35);}if(api){$('pianoSolo').setAttribute('aria-pressed',String(solo));$('pianoSolo').innerHTML=solo?'Hear<br>song':bassFlow?'Bass<br>only':'Melody<br>only';}}
+ function setSolo(on){soundToken++;solo=!!on;stopVoices();if(timer)clearInterval(timer);timer=null;api?.solo(solo);if(rollActive){const mine=soundToken;preparedSound='';void unlock().then(ready=>{if(ready&&mine===soundToken)transport();}).catch(()=>{if(mine===soundToken)message('Sound unavailable');});timer=setInterval(transport,35);}if(api){$('pianoSolo').setAttribute('aria-pressed',String(solo));const soloLabel=solo?'Hear<br>song':bassFlow?'Bass<br>only':'Melody<br>only';
+  if($('pianoSolo').innerHTML!==soloLabel)$('pianoSolo').innerHTML=soloLabel;}}
  async function audition(midi){const mine=soundToken;try{if(await unlock([{midi,velocity:80}])&&mine===soundToken){player().tone(voice,midi,voice.currentTime,.65,playbackSound());clearTimeout(auditionTimer);auditionPitch=midi;render();auditionTimer=setTimeout(()=>{auditionPitch=null;render();},750);}}catch{message('Sound unavailable');}}
  function edit(index=null){if(busy||exporting)return message('Pause melody first');api.pause();editing=index;const s=state(),n=index===null?{midi:60,start:Math.min(s.time,Math.max(0,s.duration-.1)),end:Math.min(s.duration,s.time+.4)}:data.notes[index];$('pianoPitch').value=n.midi+s.transpose;$('pianoStart').value=n.start.toFixed(3);$('pianoEnd').value=n.end.toFixed(3);$('pianoDelete').hidden=index===null;$('pianoEditError').textContent='';$('pianoEditor').showModal();}
  function commit(remove=false){const s=state(),midi=Number($('pianoPitch').value)-s.transpose,start=Number($('pianoStart').value),end=Number($('pianoEnd').value);if(!remove&&(!Number.isInteger(midi)||midi<21||midi>108||!Number.isFinite(start+end)||start<0||end<=start||end>s.duration+.001)){$('pianoEditError').textContent='Check note times';return;}
@@ -14036,7 +14045,7 @@ html body :is(#phrasePanel,#rehearsalPhrases)>select[aria-label="Phrase labels"]
 
 
 
-<dialog id="mediaImportDialog" class="rc178-dialog" aria-labelledby="mediaImportTitle"><h2 id="mediaImportTitle">Import media</h2><p id="mediaImportState" role="status">Opening audio…</p><p>Video imports use the audio track.</p><button id="mediaImportCancel" type="button">Cancel</button></dialog>
+<dialog id="mediaImportDialog" class="rc178-dialog" aria-labelledby="mediaImportTitle"><h2 id="mediaImportTitle">Import media</h2><p id="mediaImportState" role="status">Opening audio…</p><button id="mediaImportCancel" type="button">Cancel</button></dialog>
 <dialog id="rhythmDialog" aria-labelledby="rhythmTitle"><h2 id="rhythmTitle">Loop</h2><p id="rhythmStatus" role="status">Extract drums from a short song loop.</p><div class="rhythm-options"><label>From (seconds)<input id="rhythmFrom" type="number" min="0" step="0.01"></label><label>To (seconds)<input id="rhythmTo" type="number" min="0" step="0.01"></label></div><div class="rhythm-buttons"><button id="rhythmSnap">Align to beats</button><button id="rhythmExtract">Extract drums</button><button id="rhythmCancel">Cancel</button><button id="rhythmSave">Save MP3</button><button id="rhythmWav">Save WAV</button></div><audio id="rhythmPlayer" controls loop hidden></audio><small>Up to 30 seconds. First use downloads the model. Some instrument bleed may remain. WAV is best for seamless loops.</small><p><label>Or import a drum loop<input id="rhythmImport" type="file" accept="audio/*"></label></p><button id="rhythmClose">Close</button></dialog>
 
 
@@ -14052,7 +14061,7 @@ html body :is(#phrasePanel,#rehearsalPhrases)>select[aria-label="Phrase labels"]
 
 <dialog id="liveAudioDialog" aria-labelledby="liveTitle">
  <h2 id="liveTitle">Live Audio</h2>
- <p id="liveStatus" role="status">Listen or record.</p>
+ <p id="liveStatus" role="status"></p>
  <label for="liveVoiceMode">Input</label><select id="liveVoiceMode"><option value="solo">Lead notes (singer or speaker)</option><option value="auto" selected>Lead singer + band chords</option><option value="harmony">Instruments: basic chords</option></select>
  <div id="liveReadout"><strong id="liveChord" aria-label="Detected chord">—</strong><span id="liveDetail">Stopped</span><span id="liveNotes">Lead note: —</span><span id="liveKey">Key: gathering notes</span><small id="liveAIState">AI starts when you listen.</small><output id="liveElapsed" aria-label="Elapsed time">0:00</output></div>
  <label id="liveMeterLabel">Input level <meter id="liveLevel" min="0" max="1" value="0"></meter></label>
@@ -14144,7 +14153,7 @@ html body :is(#phrasePanel,#rehearsalPhrases)>select[aria-label="Phrase labels"]
       <dialog id="chordDetailsDialog" class="analysis-edit-dialog" aria-labelledby="chordDetailsTitle">
         <b id="chordDetailsTitle">Chord changes</b>
         <div id="chordDetailsList" class="chord-details-list"></div>
-        <p id="chordDetailsHint">Purple ? means uncertain.</p>
+        <p id="chordDetailsHint">? marks an uncertain chord.</p>
         <div class="tools-grid"><button id="closeChordDetails" class="tools-wide" type="button">Close</button></div>
       </dialog>
       <dialog id="analysisEditDialog" class="analysis-edit-dialog" aria-labelledby="analysisEditTitle">
@@ -14245,7 +14254,12 @@ html body #bassLibraryDialog [hidden]{display:none!important}
 html body #bassLibraryDialog .library-toolbar button{width:100%!important;min-width:0!important;min-height:52px!important;height:100%!important;overflow-wrap:anywhere}
 html body #bassLibraryDialog #libraryClose{background:#413042!important;border-color:#886780!important}
 #bassLibraryDialog .library-heading>div{min-width:0;flex:1}
-#bassLibraryDialog #libraryClose{flex-shrink:0}
+html body dialog#bassLibraryDialog .library-heading :is(#libraryClose,#libraryRefresh){width:44px!important;min-width:44px!important;height:44px!important;min-height:44px!important;padding:0!important;flex:none;font-size:22px!important;background:#20394d!important;border-color:#57758a!important}
+
+#bassLibraryDialog .library-method{display:grid;gap:6px;margin:16px 0 8px;font-weight:700}
+#bassLibraryDialog #libraryMethod{box-sizing:border-box;width:100%;min-width:0}
+#bassLibraryDialog :is(#libraryHint,#libraryCheckStatus,#libraryStatus):empty{display:none}
+#bassLibraryDialog #libraryCheckStatus{line-height:1.45;overflow-wrap:anywhere;font-variant-numeric:tabular-nums}
 </style>
 <script src="./library-source/project-json.js?v=rc364"></script>
 <script id="rc195-library">
@@ -14253,7 +14267,7 @@ html body #bassLibraryDialog #libraryClose{background:#413042!important;border-c
 window.BassLibrary=(()=>{
   const DB='bass-studio-library-v1',SUPPORTED=/\.(bassstudio|bssproject|json)$/i;
   const PROJECT_FILE_TYPES=[{description:'Bass Studio saved songs',accept:{'application/json':['.bassstudio','.bssproject','.json']}}];
-  let dbPromise,ready,folder=null,index={},rows=[],hooks={},dialog,busy=false,scan=0,downloadURLs=[],folderAccess='unknown',scanning=false,scanJob=null;
+  let dbPromise,ready,folder=null,index={},rows=[],hooks={},dialog,busy=false,scan=0,folderAccess='unknown',scanning=false,scanJob=null;
   const el=id=>document.getElementById(id);
   const abort=()=>new DOMException('Cancelled','AbortError');
   const clean=v=>String(v||'').trim();
@@ -14369,17 +14383,21 @@ window.BassLibrary=(()=>{
   function status(message){if(el('libraryStatus'))el('libraryStatus').textContent=message;}
   function paintLocation(){
     if(!dialog)return;
-    el('libraryLocation').textContent=folder?'Save folder: '+folder.name+(folderAccess==='reconnect'?' · Reconnect needed':' · Auto-scan'):'Save location: In this app';
+    el('libraryLocation').textContent=folder?'Save folder: '+folder.name+(folderAccess==='reconnect'?' · Reconnect needed':''):'Saved in this app';
     el('libraryChoose').textContent=folder?'Change save folder':'Choose save folder';
-    el('libraryHint').textContent=folder?(folderAccess==='reconnect'?'Tap Reconnect folder to see saved songs there. Songs in the app remain available.':'Saved songs in this folder appear when you open Library. New saves go here.'):'Saved songs appear here automatically. Choose a save folder to keep normal files.';
+    el('libraryHint').textContent=folderAccess==='reconnect'?'Reconnect your folder to see its songs.':'';
     el('libraryDevice').hidden=!folder;
     el('libraryReconnect').hidden=!folder||folderAccess!=='reconnect';
     el('libraryChoose').hidden=typeof window.showDirectoryPicker!=='function';
-    if(!window.showDirectoryPicker&&!folder)el('libraryHint').textContent='Songs are kept in this app. Download backups before clearing browser data.';
+    if(!window.showDirectoryPicker&&!folder)el('libraryHint').textContent='Back up songs before clearing browser data.';
   }
   function filterRows(list,query,sort){
     const words=clean(query).toLocaleLowerCase().split(/\s+/).filter(Boolean);
-    return list.filter(r=>words.every(w=>[r.title,r.artist,r.filename,r.sourceName,...(r.searchNames||[]),r.key,r.bpm].join(' ').toLocaleLowerCase().includes(w)))
+    return list.filter(r=>{
+      if(!words.length)return true;
+      const searchText=[r.title,r.artist,r.filename,r.sourceName,...(r.searchNames||[]),r.key,r.bpm].join(' ').toLocaleLowerCase();
+      return words.every(w=>searchText.includes(w));
+    })
       .sort((a,b)=>sort==='name'?a.title.localeCompare(b.title):((Date.parse(b.savedAt)||b.modified)-(Date.parse(a.savedAt)||a.modified))||a.title.localeCompare(b.title));
   }
   const songItems=new Map();
@@ -14388,7 +14406,6 @@ window.BassLibrary=(()=>{
   function render(){
     if(!dialog?.open)return;paintLocation();
     const list=el('librarySongs');
-    const oldURLs=downloadURLs;downloadURLs=[];setTimeout(()=>oldURLs.forEach(url=>URL.revokeObjectURL(url)),60000);
 
     const shown=filterRows(rows,el('librarySearch').value,el('librarySort').value);
     el('libraryCount').textContent=folderAccess==='reconnect'&&!shown.length?'Folder not connected':shown.length+' '+(shown.length===1?'song':'songs');
@@ -14428,11 +14445,17 @@ window.BassLibrary=(()=>{
       const detail=[row.artist,row.key&&row.key!=='—'?row.key:'',row.bpm?Math.round(row.bpm)+' BPM':'',row.duration?minutes+':'+seconds:'',row.storageLabel].filter(Boolean).join(' · ')||row.filename;
       const detailText=opening?.key===key&&opening.message||lastOpenError?.key===key&&lastOpenError.message||detail;
       if(details.textContent!==detailText)details.textContent=detailText;
-      choose.hidden=!(lastOpenError?.key===key&&lastOpenError.fileAccess||folderAccess==='reconnect'&&(row.dir||row.handle));
-      choose.disabled=busy;
-      open.textContent=opening?.row===row?'Opening…':'Open';info.disabled=open.disabled=busy;
-      info.setAttribute('aria-label','Open '+row.title);open.setAttribute('aria-label','Open '+row.title);
-      download.setAttribute('aria-label','Download '+row.title);download.download=row.filename;
+      const hideChooser=!(lastOpenError?.key===key&&lastOpenError.fileAccess||folderAccess==='reconnect'&&(row.dir||row.handle));
+      if(choose.hidden!==hideChooser)choose.hidden=hideChooser;
+      if(choose.disabled!==busy)choose.disabled=info.disabled=open.disabled=busy;
+      const action=opening?.row===row?'Opening…':'Open';
+      if(open.textContent!==action)open.textContent=action;
+      if(entry.actionTitle!==row.title){
+        entry.actionTitle=row.title;
+        info.setAttribute('aria-label','Open '+row.title);open.setAttribute('aria-label','Open '+row.title);
+        download.setAttribute('aria-label','Download '+row.title);
+      }
+      if(download.download!==row.filename)download.download=row.filename;
       if(list.children[position]!==item)list.insertBefore(item,list.children[position]||null);
     }
     if(el('libraryStop'))el('libraryStop').hidden=!scanning;
@@ -15049,7 +15072,7 @@ window.BassLibrary=(()=>{
     let total=0,updated=0,readyCount=0,other=0;
     const failed=[],pending=[];
     const counts=()=> (total-readyCount-updated-other-failed.length)+' remaining of '+total+
-      '\n'+readyCount+' already ready (skipped) · '+updated+' updated'+
+      '\n'+readyCount+' ready (skipped) · '+updated+' updated'+
       (other?' · '+other+' other files skipped':'')+' · '+failed.length+' need review';
     const show=detail=>{report.textContent=counts()+(detail?'\n'+detail:'');};
     const stopped=()=>stopMaintenance||!dialog.open;
@@ -15108,7 +15131,7 @@ window.BassLibrary=(()=>{
   function build(){
     if(dialog)return;
     dialog=document.createElement('dialog');dialog.id='bassLibraryDialog';dialog.className='bass-library';dialog.setAttribute('aria-labelledby','libraryTitle');
-    dialog.innerHTML='<div class="library-heading"><div><h2 id="libraryTitle">Song library</h2><p id="libraryLocation"></p></div><button id="libraryClose" type="button">Close</button></div><div class="library-toolbar"><button id="libraryChoose" type="button">Choose save folder</button><button id="libraryReconnect" type="button">Reconnect folder</button><button id="libraryDevice" type="button">Save in app</button><button id="libraryOpenFile" type="button">Open saved file</button><button id="libraryAdd" type="button">Import saved file</button><button id="libraryBatch" type="button">Batch ZIP</button><button id="libraryCheck" type="button">Check and fix files</button><button id="libraryRefresh" type="button">Refresh</button><button id="libraryStop" type="button" hidden>Stop checking</button></div><label>Mute processing <select id="libraryMethod"><option value="device">On this device</option><option value="pilot">RunPod · 1 song (paid)</option><option value="file">RunPod · choose file to download (paid)</option><option value="batch">RunPod · remaining songs (paid)</option></select></label><p id="libraryCheckStatus" role="status"></p><input id="libraryTrialFile" type="file" accept=".bassstudio,.bssproject,.json" hidden><a id="libraryTrialDownload" class="library-download" hidden>Download prepared song</a><p id="libraryHint"></p><div class="library-filters"><div><label for="librarySearch">Search songs</label><input id="librarySearch" type="search" placeholder="Title, artist, key or BPM" autocomplete="off"></div><div><label for="librarySort">Sort by</label><select id="librarySort"><option value="name">Alphabetical (A–Z)</option><option value="recent">Recently saved</option></select></div></div><div class="library-summary"><span id="libraryCount"></span><span id="libraryStatus" role="status" aria-live="polite"></span></div><ul id="librarySongs"></ul><input id="libraryOpenInput" type="file" accept=".bassstudio,.bssproject,.json,application/json" hidden><input id="libraryFiles" type="file" accept=".bassstudio,.bssproject,.json,application/json" multiple hidden>';
+    dialog.innerHTML='<div class="library-heading"><div><h2 id="libraryTitle">Song library</h2><p id="libraryLocation"></p></div><button id="libraryRefresh" type="button" aria-label="Refresh library" title="Refresh library">↻</button><button id="libraryClose" type="button" aria-label="Close library" title="Close library">×</button></div><div class="library-toolbar"><button id="libraryChoose" type="button">Choose save folder</button><button id="libraryReconnect" type="button">Reconnect folder</button><button id="libraryDevice" type="button">Save in app</button><button id="libraryOpenFile" type="button">Open file</button><button id="libraryAdd" type="button">Import file</button><button id="libraryBatch" type="button">Batch ZIP</button><button id="libraryCheck" type="button">Check and fix files</button><button id="libraryStop" type="button" hidden>Stop checking</button></div><label class="library-method">Mute processing <select id="libraryMethod"><option value="device">On this device</option><option value="pilot">RunPod · 1 song (paid)</option><option value="file">RunPod · select file (paid)</option><option value="batch">RunPod · remaining (paid)</option></select></label><p id="libraryCheckStatus" role="status"></p><input id="libraryTrialFile" type="file" accept=".bassstudio,.bssproject,.json" hidden><a id="libraryTrialDownload" class="library-download" hidden>Download prepared song</a><p id="libraryHint"></p><div class="library-filters"><div><label for="librarySearch">Search songs</label><input id="librarySearch" type="search" placeholder="Title, artist, key or BPM" autocomplete="off"></div><div><label for="librarySort">Sort</label><select id="librarySort"><option value="name">Alphabetical (A–Z)</option><option value="recent">Recently saved</option></select></div></div><div class="library-summary"><span id="libraryCount"></span><span id="libraryStatus" role="status" aria-live="polite"></span></div><ul id="librarySongs"></ul><input id="libraryOpenInput" type="file" accept=".bassstudio,.bssproject,.json,application/json" hidden><input id="libraryFiles" type="file" accept=".bassstudio,.bssproject,.json,application/json" multiple hidden>';
     document.body.append(dialog);
     el('libraryCheck').onclick=checkLibrary;
     el('libraryTrialFile').onchange=e=>void prepareDownload(e.target.files?.[0]);
@@ -15857,7 +15880,7 @@ window.BassBatch = (() => {
 })();
 </script>
 
-<dialog id="pianoLiveDialog" aria-labelledby="pianoLiveTitle"><h2 id="pianoLiveTitle">Record a melody</h2><p>Sing, hum or play one clear note at a time. Speech may not form steady musical notes. Your microphone stays on this device.</p><label>Recording name<input id="pianoLiveName" value="Live melody" maxlength="80"></label><strong id="pianoLiveNote">—</strong><p id="pianoLiveStatus" role="status">Up to 2 minutes. The song is paused to keep its sound out of the recording.</p><audio id="pianoLivePreview" controls hidden></audio><div class="piano-live-actions"><button id="pianoLiveStart" type="button">Record</button><button id="pianoLiveStop" type="button" disabled>Stop</button><button id="pianoLiveUse" type="button" disabled>Save as new song</button><button id="pianoLiveClose" type="button">Close</button></div><p>Save as new song keeps this recording in your song library and opens its notes in Piano View. Save any changes to your current song first.</p></dialog>
+<dialog id="pianoLiveDialog" aria-labelledby="pianoLiveTitle"><h2 id="pianoLiveTitle">Record a melody</h2><p>Sing, hum or play one note at a time. Audio stays on this device.</p><label>Recording name<input id="pianoLiveName" value="Live melody" maxlength="80"></label><strong id="pianoLiveNote">—</strong><p id="pianoLiveStatus" role="status">Up to 2 minutes. Playback pauses during recording.</p><audio id="pianoLivePreview" controls hidden></audio><div class="piano-live-actions"><button id="pianoLiveStart" type="button">Record</button><button id="pianoLiveStop" type="button" disabled>Stop</button><button id="pianoLiveUse" type="button" disabled>Save as new song</button><button id="pianoLiveClose" type="button">Close</button></div><p>Save changes to your current song before opening the recording.</p></dialog>
 
 <dialog id="pianoExportDialog" aria-labelledby="pianoExportTitle">
  <div class="piano-dialog-heading"><h2 id="pianoExportTitle">Export melody</h2><button id="pianoExportClose" type="button" aria-label="Close export options">×</button></div>
@@ -15903,7 +15926,7 @@ window.BassBatch = (() => {
 <script src="./ear-source/uploaded-core-rc267.js?v=rc381"></script>
 <script src="./ear-source/catalogue-review-rc347.js?v=rc351"></script>
 <script src="./ear-source/cultural-studies-rc351.js?v=rc380"></script>
-<script src="./ear-source/study-ui-rc267.js?v=rc404"></script>
+<script src="./ear-source/study-ui-rc267.js?v=rc426"></script>
 <script src="./ear-source/rehearsal-core.js?v=rc387"></script>
 <script src="./ear-source/expressive-studies-rc365.js?v=rc385"></script>
 <script src="./ear-source/genre-scores-rc382.js?v=rc385"></script>
@@ -15913,8 +15936,8 @@ window.BassBatch = (() => {
 <script src="./ear-source/rehearsal-harmony-rc354.js?v=rc365"></script>
 <script src="./ear-source/rehearsal-ideas-rc352.js?v=rc382"></script>
 <script src="./ear-source/phrase-view.js?v=rc417"></script>
-<script src="./ear-source/rehearsal.js?v=rc403"></script>
-<script src="./ear-source/custom-flow-rc388.js?v=rc414"></script>
+<script src="./ear-source/rehearsal.js?v=rc426"></script>
+<script src="./ear-source/custom-flow-rc388.js?v=rc426"></script>
 <script src="./ear-source/trainer-rc266.js?v=rc393"></script>
 <script src="./fretflow-source/core.js?v=rc277"></script>
 <script src="./fretflow-source/practice-stems.js?v=rc420"></script>
@@ -15927,7 +15950,7 @@ window.BassBatch = (() => {
 <script>
 (() => {
   'use strict';
-  const APP_VERSION='RC425';
+  const APP_VERSION='RC426';
   // Compatibility for previously saved loop projects; loop sharing has been removed.
   function validLegacySharedLoop(project){
     const r=project?.sharedLoop;
@@ -16202,6 +16225,7 @@ window.BassBatch = (() => {
         if(edit.value)detectedChordChanges.push(copyAnalysis(edit.value));
       }
     }
+    noteAtTime.source=null;
     notes.sort((a,b)=>a.start-b.start);detectedChordChanges.sort((a,b)=>a.start-b.start);
   }
   function parseNotePitch(text){
@@ -20393,6 +20417,7 @@ window.BassBatch = (() => {
 
   function recordNote(n){
     if(!n || n.end<=n.start) return;
+    noteAtTime.source=null;
     const existing=notes.find(x=>x.midi===n.midi && Math.abs(x.start-n.start)<0.09 && Math.abs(x.end-n.end)<0.12);
     if(existing){existing.start=Math.min(existing.start,n.start);existing.end=Math.max(existing.end,n.end);return;}
     notes.push(n);
@@ -20827,7 +20852,7 @@ window.BassBatch = (() => {
       row.append(time,label);list.append(row);
     }
     if(!list.childElementCount)list.textContent='No clear chord detected.';
-    $('chordDetailsHint').textContent='Tap a chord to correct it. Purple ? means uncertain.';
+    $('chordDetailsHint').textContent='Tap a chord to correct it. ? marks an uncertain chord.';
     $('chordDetailsDialog').showModal();
   }
   function rebuildChordRuler(cellCount,cellW,duration){
@@ -20863,12 +20888,12 @@ window.BassBatch = (() => {
       chordRuler.append(d);
     });
     // fitPracticeTimeline sets a bounded header with enough columns for every chord.
-    chordRuler.title='Chord changes run from top to bottom. The highlighted chord is current. Purple ? means uncertain.';
+    chordRuler.title='Chord changes run from top to bottom. The highlighted chord is current. ? marks an uncertain chord.';
     updateCurrentChord(currentTime());
   }
 
   function classifyTimelineNotes(){
-    const src=notes.slice().sort((a,b)=>a.start-b.start);
+    const src=notes.map((note,eventIndex)=>({...note,eventIndex})).sort((a,b)=>a.start-b.start);
     if(!src.length)return [];
     return src.map((n,i)=>{
       const dur=Math.max(.01,n.end-n.start),prev=src[i-1],next=src[i+1];
@@ -20963,7 +20988,7 @@ window.BassBatch = (() => {
         token.setAttribute('role','button');token.tabIndex=0;
         token.setAttribute('aria-label',`Edit ${midiName(n.midi)} at ${fmtShort(n.start)}`);
         token.className='note-token'+(n.isFill?' fill':isLowConfidenceNote(n)?' uncertain':'');
-        token.dataset.start=n.start;token.dataset.end=n.end;token.dataset.eventIndex=notes.findIndex(x=>x.start===n.start&&x.midi===n.midi);
+        token.dataset.start=n.start;token.dataset.end=n.end;token.dataset.eventIndex=n.eventIndex;
         token.textContent=n.isFill?`(${shown})`:shown;
         token.title=`${name}${shown!==name?' · '+shown:''} · ${fmt(n.start)}–${fmt(n.end)}${n.isFill?' · fill':''}`;
         if(practiceDisplayMidi(n.midi)!==Math.round(n.midi)+transposeSemitones)token.title+=' · detected '+midiName(Math.round(n.midi)+transposeSemitones);
@@ -21068,11 +21093,13 @@ window.BassBatch = (() => {
   });
 
   function noteAtTime(t){
-    let best=null;
-    for(const n of notes){
-      if(t>=n.start && t<n.end && (!best || n.start>best.start)) best=n;
+    // The timing index resolves equal onsets from the end. Reverse the input
+    // to retain the first matching note when two notes share an onset.
+    if(noteAtTime.source!==notes){
+      noteAtTime.lookup=window.BassPlaybackTiming.index(notes.slice().reverse(),n=>Number(n.start),n=>Number(n.end));
+      noteAtTime.source=notes;
     }
-    return best;
+    return noteAtTime.lookup.at(t);
   }
 
   function updatePlaybackBeat(t){
@@ -22858,7 +22885,7 @@ window.BassBatch = (() => {
       }
     });
     const groups=buckets.map(b=>chordPreviewGroups(b.sort((a,b)=>a.start-b.start||a.end-b.end)));
-    const noteLabels=notes.map(n=>`(${displayNoteLabel(n.midi,n.scaleNumber)})`);
+    const noteLabels=[...new Set(notes.map(n=>`(${displayNoteLabel(n.midi,n.scaleNumber)})`))];
     const measure=document.createElement('canvas').getContext('2d'),family=getComputedStyle(noteLane).fontFamily;
     const rulerHeight=timeRuler.getBoundingClientRect().height||26,pageWidth=width-2,gap=4;
     measure.font=`900 ${requestedFont}px ${family}`;
@@ -23531,17 +23558,17 @@ html body #appRoot#appRoot#appRoot#appRoot#appRoot#appRoot #moreTools .bs-featur
  dialog.innerHTML='<h2 id="settingsTitle">Settings</h2><button id="settingsClose" type="button">Close</button>';
  document.body.append(dialog);dialog.insertBefore(controls,$('settingsClose'));controls.append(notes);
  const smooth=$('smoothLoops').closest('label');smooth.title='Softens the join when a section repeats';dialog.insertBefore(smooth,$('settingsClose'));$('practiceComfort').remove();
- const format=document.createElement('label');format.textContent='Saved mute tracks ';
+ const format=document.createElement('label');format.textContent='Mute track format ';
  const picker=document.createElement('select');
  for(const [label,value] of [['FLAC · lossless','audio/flac'],['MP3 · smaller','audio/mpeg'],['Keep WAV','audio/wav']])picker.add(new Option(label,value));
  try{picker.value=localStorage.getItem('bass-stem-save-format')||'audio/flac';}catch{}
  picker.onchange=()=>{try{localStorage.setItem('bass-stem-save-format',picker.value);}catch{}};
  format.append(picker);dialog.insertBefore(format,$('settingsClose'));
  const seconds=document.createElement('label');seconds.className='settings-card-label';
- seconds.htmlFor='timelineSplitSelect';seconds.textContent='Seconds';
+ seconds.htmlFor='timelineSplitSelect';seconds.textContent='Interval';
  $('timelineBreakdownControl').prepend(seconds);
  const noteLabel=document.createElement('span');noteLabel.className='settings-card-label';
- noteLabel.textContent='Note view';notes.prepend(noteLabel);
+ noteLabel.textContent='Notation';notes.prepend(noteLabel);
  const open=document.createElement('button');open.id='openSettings';open.type='button';
  open.textContent='Settings';open.setAttribute('aria-haspopup','dialog');
  open.setAttribute('aria-controls','settingsDialog');row.append(open);
@@ -23559,7 +23586,7 @@ window.BassBillingLinks = Object.freeze({render:'https://dashboard.render.com/bi
  const d=document.getElementById('settingsDialog'),close=document.getElementById('settingsClose');
  if(!d||!close||d.querySelector('#billingShortcuts'))return;
  const block=document.createElement('section');block.id='billingShortcuts';
- const h=document.createElement('h3');h.textContent='Payments & Billing';block.append(h);
+ const h=document.createElement('h3');h.textContent='Billing';block.append(h);
  const links=document.createElement('div');links.className='billing-links';
  for(const [name,url] of Object.entries(window.BassBillingLinks||{})){
   const a=document.createElement('a');a.href=url;a.target='_blank';a.rel='noopener noreferrer';a.textContent=name==='runpod'?'RunPod':name==='github'?'GitHub':'Render';links.append(a);
@@ -23589,7 +23616,7 @@ window.BassBillingLinks = Object.freeze({render:'https://dashboard.render.com/bi
  if(!dialog||!close||document.getElementById('sharePlatformShortcuts'))return;
  const url='https://bass-stem-studio-app-z5ja.onrender.com';
  const section=document.createElement('section');section.id='sharePlatformShortcuts';
- const heading=document.createElement('h3');heading.textContent='Share Bass Stem Studio';section.append(heading);
+ const heading=document.createElement('h3');heading.textContent='Share';section.append(heading);
  const actions=document.createElement('div');actions.className='share-platform-actions';
  const open=document.createElement('a');open.href=url;open.target='_blank';open.rel='noopener noreferrer';open.textContent='Open platform';actions.append(open);
  const copy=document.createElement('button');copy.type='button';copy.textContent='Copy link';
@@ -23692,19 +23719,19 @@ window.BassBillingLinks = Object.freeze({render:'https://dashboard.render.com/bi
  const put=(el,key,value)=>el.style.setProperty(key,value,'important');
  put(controls,'display','grid');
  put(controls,'grid-template-columns','repeat(3,minmax(0,1fr))');
- put(controls,'grid-template-rows','repeat(2,104px)');
+ put(controls,'grid-template-rows','repeat(2,minmax(84px,auto))');
  put(controls,'gap','11px');
  put(controls,'align-items','stretch');
  put(controls,'width','100%');
  for(const row of [first,second])put(row,'display','contents');
  const positions=[[1,1],[3,1],[1,2],[2,2],[3,2]];
  cards.forEach((card,i)=>{
-  put(card,'grid-column',String(positions[i][0]));
+  put(card,'grid-column',i===0?'1 / span 2':String(positions[i][0]));
   put(card,'grid-row',String(positions[i][1]));
   put(card,'box-sizing','border-box');
-  put(card,'height','104px');
-  put(card,'min-height','104px');
-  put(card,'max-height','104px');
+  put(card,'height','auto');
+  put(card,'min-height','84px');
+  put(card,'max-height','none');
   put(card,'width','100%');
   put(card,'min-width','0');
   put(card,'max-width','100%');
@@ -23719,24 +23746,20 @@ window.BassBillingLinks = Object.freeze({render:'https://dashboard.render.com/bi
 /* Muted colours belong to the controls; their surrounding panels stay neutral. */
 #settingsDialog #displaySizeControl .settings-control-row > :is(#noteNumberToggle,#fontSizeCard,#bassStringSelector,#timelineBreakdownControl,#speedControl){background:#14283c!important;border-color:#496983!important}
 #settingsDialog #billingShortcuts,#settingsDialog #sharePlatformShortcuts{background:#14283c!important;border-color:#496983!important}
-#settingsDialog #displaySizeControl .settings-control-row #noteNumberSelect{background:#24434b!important;border-color:#567780!important}
-#settingsDialog #displaySizeControl .settings-control-row #fontSizePreset{background:#3e3552!important;border-color:#756489!important}
-#settingsDialog #displaySizeControl .settings-control-row #bassStringSelect{background:#354735!important;border-color:#687e60!important}
-#settingsDialog #displaySizeControl .settings-control-row #timelineSplitSelect{background:#50422f!important;border-color:#8b7656!important}
-#settingsDialog #displaySizeControl .settings-control-row #tempo{background:#2c3e5c!important;border-color:#657c9d!important}
-#settingsDialog .billing-links a:nth-child(1){background:#3e3552!important;border-color:#756489!important}
-#settingsDialog .billing-links a:nth-child(2){background:#354735!important;border-color:#687e60!important}
-#settingsDialog .billing-links a:nth-child(3){background:#50422f!important;border-color:#8b7656!important}
-#settingsDialog .share-platform-actions a{background:#24434b!important;border-color:#567780!important}
-#settingsDialog .share-platform-actions button{background:#3e3552!important;border-color:#756489!important}
-#settingsDialog #settingsClose{background:#2c3e5c!important;border-color:#657c9d!important}
+#settingsDialog #displaySizeControl .settings-control-row select,
+#settingsDialog .billing-links a,#settingsDialog .share-platform-actions :is(a,button){background:#20394d!important;border-color:#57758a!important;color:#f4f8fb!important}
+#settingsDialog > label{display:flex;align-items:center;justify-content:space-between;gap:12px;min-height:44px;margin-top:10px;padding:4px 0;border-bottom:1px solid #304756}
+#settingsDialog > label:has(input){justify-content:flex-start}
+#settingsDialog > label select{min-height:44px;min-width:0;max-width:58%;padding:6px 10px;background:#20394d;color:#f4f8fb;border:1px solid #57758a;border-radius:9px;font:inherit}
+#settingsDialog #settingsClose{background:#20394d!important;border-color:#57758a!important}
+#settingsDialog :focus-visible{outline:2px solid #93dcff;outline-offset:2px}
 html body #appRoot#appRoot#appRoot#appRoot#appRoot #liveAudioEntry{grid-template-columns:repeat(4,minmax(0,1fr))!important}
 html body #appRoot#appRoot#appRoot#appRoot#appRoot#appRoot #sourceCard #fileMeta{display:flex!important;flex-direction:row!important;align-items:baseline!important;gap:8px!important;min-width:0!important}
 html body #appRoot#appRoot#appRoot#appRoot#appRoot#appRoot #sourceCard #sourceFileTitle{flex:0 1 auto!important;min-width:0!important;overflow:hidden!important;text-overflow:ellipsis!important;white-space:nowrap!important}
 html body #appRoot#appRoot#appRoot#appRoot#appRoot#appRoot #sourceCard #sourceFileDetails{flex:0 0 auto!important;white-space:nowrap!important}
 </style>
 <script defer src="./song-reference/data.js?v=rc282"></script>
-<script defer src="./song-reference/chords.js?v=rc312"></script>
+<script defer src="./song-reference/chords.js?v=rc426"></script>
 <script defer src="./library-source/practice-icons.js?v=rc312"></script>
 </body>
 </html>

@@ -1,20 +1,6 @@
-const fs=require('node:fs'),vm=require('node:vm'),assert=require('node:assert/strict'),path=require('node:path');
-const root=path.join(__dirname,'..');
-const html=fs.readFileSync(path.join(root,'index.html'),'utf8'),lib=fs.readFileSync(path.join(root,'library-source/library.js'),'utf8');
-const inline=html.match(/<script id="rc195-library">([\s\S]*?)<\/script>/)?.[1];
-assert.equal(inline.trim(),lib.trim());
-new vm.Script(lib);
-const tools=html.match(/<script id="rc189-tools-toggle">([\s\S]*?)<\/script>/)?.[1];
-assert(tools);new vm.Script(tools);
-assert(html.includes('id="moreToolsView"'));
-assert(tools.includes("view?.addEventListener('change'"));
-assert(tools.includes("panel.addEventListener('click'"));
-assert(html.includes('grid-auto-rows:minmax(100px,auto)!important'));
-assert(html.includes('justify-content:flex-start!important'));
-assert(lib.includes("folder?'Change save folder':'Choose save folder'"));
-assert(lib.includes('id="libraryAdd" type="button">Import saved file'));
-assert(lib.includes("window.dispatchEvent(new Event('bass-stem:project-saved'))"));
-assert(html.includes("lyrics:window.BassLyrics?.exportData()||[]"));
-assert(html.includes("aiAnalyse?.addEventListener('click'"));
-assert(html.includes("window.BassBatch.init"));
-console.log('PASS: More tools close, Settings spacing, remembered folder auto-scan, in-app saved files and analysis safeguards.');
+const {execFileSync} = require('node:child_process');
+const path = require('node:path');
+
+execFileSync(process.env.PYTHON || 'python3', [
+  path.join(__dirname, 'browser_library_settings.py'), 'library'
+], {stdio: 'inherit'});

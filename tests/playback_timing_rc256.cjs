@@ -22,6 +22,17 @@ c.updateSimpleTimeline(1.1);assert(sustain.has('active'));assert(cells[1].has('a
 c.updateSimpleTimeline(1.3);assert(short.has('active'));assert(!sustain.has('active'));
 c.updateSimpleTimeline(1.5);assert(sustain.has('active'));assert(!short.has('active'));
 c.updateSimpleTimeline(2.5);assert(!sustain.has('active'));assert.equal(c.noteAtTime(2.5),null);
+// Editing, switching songs and live recording must invalidate the lookup.
+vm.runInContext(fn('recordNote'),c);
+c.notes=[{start:1,end:3,midi:45},{start:1,end:1.5,midi:43}];
+assert.equal(c.noteAtTime(1),c.notes[0]);
+assert.equal(c.noteAtTime(2),c.notes[0]);
+c.recordNote({start:.95,end:3.05,midi:45});
+assert.equal(c.noteAtTime(.96),c.notes[0]);
+c.recordNote({start:2,end:2.5,midi:48});
+assert.equal(c.noteAtTime(2.1),c.notes[2]);
+c.notes=[];
+assert.equal(c.noteAtTime(2.1),null);
 assert.equal(c.fmt(.999),'0:00');assert.equal(c.fmt(59.999),'0:59');assert.equal(c.fmt(60),'1:00');
 // Exact audio scheduling, including leading silence, speed and cancellation.
 const calls=[],voices=[],audio={state:'running',currentTime:5,createOscillator(){const v={frequency:{setValueAtTime(){}},connect(g){return g},start:t=>calls.push(t),stop(){v.stopped=true},disconnect(){}};voices.push(v);return v;},createGain(){return {gain:{setValueAtTime(){},exponentialRampToValueAtTime(){}},connect(){},disconnect(){}}}};

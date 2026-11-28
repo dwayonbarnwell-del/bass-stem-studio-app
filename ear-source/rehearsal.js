@@ -58,7 +58,7 @@ window.BassRehearsal=(()=>{
     </div>
     <div class="rehearsal-readout"><output id="rehearsalTime"></output></div>
     <div class="rehearsal-view-row">
-     <select id="rehearsalView" aria-label="Rehearsal view"><option value="notes">Note View</option><option value="phrase">Phrase View</option><option value="fret">Fret View</option><option value="fret2">Fret View 2</option></select>
+     <select id="rehearsalView" aria-label="Rehearsal view"><option value="notes">Notes View</option><option value="phrase">Phrase View</option><option value="fret">Fret View</option><option value="fret2">Fret View 2</option></select>
      <button id="rehearsalControls" type="button" aria-label="Hide controls" title="Hide controls" aria-expanded="true">⚙</button>
      <button id="rehearsalPrev" type="button" aria-label="Previous timeline seconds" title="Previous timeline seconds" hidden>‹</button>
      <button id="rehearsalFollow" type="button" aria-label="Follow current playback" title="Follow current playback" hidden>◎</button>

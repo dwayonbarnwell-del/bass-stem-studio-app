@@ -76,7 +76,7 @@ window.BassPiano=(()=>{
   const low=Math.floor(use[0]/12)*12,high=Math.max(low+23,Math.floor(use.at(-1)/12)*12+11);
   return Array.from({length:high-low+1},(_,i)=>high-i);
  }
- function metrics(){const s=state(),view=$('pianoRollViewport'),gridWidth=Math.max(60,view.clientWidth-58),step=s.step||1,columns=Math.max(1,Math.floor(gridWidth/70)),page=columns*step;return {view,gridWidth,step,page,scale:gridWidth/page,height:Math.max(1,view.clientHeight-$('pianoRollHeader').offsetHeight)};}
+ function metrics(s=state()){const view=$('pianoRollViewport'),gridWidth=Math.max(60,view.clientWidth-58),step=s.step||1,columns=Math.max(1,Math.floor(gridWidth/70)),page=columns*step;return {view,gridWidth,step,page,scale:gridWidth/page,height:Math.max(1,view.clientHeight-$('pianoRollHeader').offsetHeight)};}
  function highlightChord(time){
   for(const el of $('pianoChordRuler').children){
    const current=time>=Number(el.dataset.start)&&time<Number(el.dataset.end);
@@ -84,7 +84,7 @@ window.BassPiano=(()=>{
    if(current)el.setAttribute('aria-current','true');else el.removeAttribute('aria-current');
   }
  }
- function ruler(){if(!api)return;const s=state(),{view,gridWidth,step}=metrics(),time=$('pianoTimeRuler'),chords=$('pianoChordRuler'),a=Math.max(0,view.scrollLeft/zoom),b=Math.min(s.duration,a+gridWidth/zoom);
+ function ruler(s,layout){if(!api)return;s??=state();const {view,gridWidth,step}=layout||metrics(s),time=$('pianoTimeRuler'),chords=$('pianoChordRuler'),a=Math.max(0,view.scrollLeft/zoom),b=Math.min(s.duration,a+gridWidth/zoom);
   const sig=[Math.round(view.scrollLeft),step,s.selection,zoom,JSON.stringify(s.chords)].join('|');if(time.dataset.signature===sig){highlightChord(s.time);return;}time.dataset.signature=sig;time.replaceChildren();chords.replaceChildren();
   for(let t=Math.floor(a/step)*step;t<s.duration&&t<=b;t+=step){const btn=document.createElement('button');btn.className='piano-time';btn.textContent=api.fmt(t);btn.title='Select this repeat interval';btn.style.setProperty('left',t*zoom+'px','important');btn.style.setProperty('width',step*zoom+'px','important');btn.classList.toggle('selected',api.selected(t));btn.onclick=()=>{api.select(t);ruler();};time.append(btn);}
   for(const c of s.chords){if(c.end<=a||c.start>=b)continue;const el=document.createElement('div');el.className='piano-chord';el.dataset.start=c.start;el.dataset.end=c.end;const space=(Math.min(c.end,b)-Math.max(a,c.start))*zoom;el.textContent=space>=c.label.length*8+10?c.label:'';el.title=c.label;el.setAttribute('aria-label',c.label);const left=Math.max(c.start,a);el.style.left=left*zoom+'px';el.style.width=Math.max(0,(Math.min(c.end,b)-left)*zoom)+'px';chords.append(el);}
@@ -92,19 +92,27 @@ window.BassPiano=(()=>{
  }
  function render(force=false){
   if(!api)return;const s=state(),panel=$('pianoViewPanel');
-  const complete=s.duration>0&&!unfinished();$('pianoAnalyse').disabled=!s.buffer||exporting||(s.busy&&!busy)||(!busy&&complete);$('pianoAnalyse').innerHTML=busy?'Pause<br>checking':(complete?(data.done.some(r=>r.estimated)?'Estimated<br>melody':'Melody<br>ready'):data.done.length?'Continue<br>melody':'Find<br>melody');
+  const analyse=$('pianoAnalyse');
+  const complete=!bassFlow&&s.duration>0&&!unfinished();
+  analyse.disabled=bassFlow||!s.buffer||exporting||(s.busy&&!busy)||(!busy&&complete);
+  let analysisLabel;
+  if(bassFlow){
+   const first=lineNotes()[0];
+   analysisLabel=first?(first.source?.startsWith('estimated-bass')?'Estimated bass':'Bass ready'):s.busy||api.checkingBass?.()?'Finding bass':'No bass notes';
+  }else{
+   analysisLabel=busy?'Pause<br>checking':complete?(data.done.some(r=>r.estimated)?'Estimated<br>melody':'Melody<br>ready'):data.done.length?'Continue<br>melody':'Find<br>melody';
+  }
+  if(analyse.innerHTML!==analysisLabel)analyse.innerHTML=analysisLabel;
   $('pianoUndo').disabled=busy||!undo||exporting;
-  $('pianoSolo').disabled=!lineNotes().length;$('pianoSolo').setAttribute('aria-pressed',String(solo));$('pianoSolo').innerHTML=solo?'Hear<br>song':bassFlow?'Bass<br>only':'Melody<br>only';
+  $('pianoSolo').disabled=!lineNotes().length;$('pianoSolo').setAttribute('aria-pressed',String(solo));const soloLabel=solo?'Hear<br>song':bassFlow?'Bass<br>only':'Melody<br>only';
+  if($('pianoSolo').innerHTML!==soloLabel)$('pianoSolo').innerHTML=soloLabel;
   for(const id of ['pianoPrint','pianoWav','pianoMp3','pianoMidi'])$(id).disabled=!lineNotes().length||exporting||busy;
   $('pianoRecord').disabled=busy||s.busy||exporting;$('pianoExportCancel').hidden=!exporting;
   $('pianoExport').disabled=!s.buffer||!lineNotes().length||exporting||busy;
-  $('pianoExportTitle').textContent=bassFlow?'Export bass':'Export melody';
+  if($('pianoExportTitle').textContent!==(bassFlow?'Export bass':'Export melody'))$('pianoExportTitle').textContent=bassFlow?'Export bass':'Export melody';
   if(panel.hidden)return;
-  if(bassFlow){
-   $('pianoAnalyse').disabled=true;
-   $('pianoAnalyse').textContent=lineNotes().length?(lineNotes()[0].source?.startsWith('estimated-bass')?'Estimated bass':'Bass ready'):s.busy||api.checkingBass()?'Finding bass':'No bass notes';
-  }
-  const {view,gridWidth,page,scale,height,step}=metrics(),canvas=$('pianoRollCanvas'),grid=$('pianoTimeline'),keyboard=$('pianoKeyboard');
+  const layout=metrics(s);
+  const {view,gridWidth,page,scale,height,step}=layout,canvas=$('pianoRollCanvas'),grid=$('pianoTimeline'),keyboard=$('pianoKeyboard');
   const oldStart=view.scrollLeft/zoom;zoom=scale;
   const pages=Math.max(1,Math.ceil(s.duration/page)),width=pages*gridWidth;
   panel.style.setProperty('--piano-visible-width',view.clientWidth+'px');canvas.style.width=(width+58)+'px';canvas.style.height=view.clientHeight+'px';
@@ -114,7 +122,7 @@ window.BassPiano=(()=>{
   const start=view.scrollLeft/zoom,end=start+page,keys=fitKeys(lineNotes(),start,end,height,s.transpose),row=height/keys.length,visible=[];
   lineNotes().forEach((n,index)=>{if(n.end>start&&n.start<end)visible.push({...n,index,midi:n.midi+s.transpose});});
   const sig=[bassFlow,keys.join(','),Math.round(height*100),zoom,s.duration,s.transpose,data.notes.length,data.done.length,visible.map(n=>[n.index,n.start,n.end,n.midi]).join(',')].join('|');
-  $('pianoRollCorner').textContent=bassFlow?'Bass':'Vocal';panel.style.setProperty('--piano-row',row+'px');panel.style.setProperty('--piano-label',Math.min(14,Math.max(6,row-1))+'px');
+  if($('pianoRollCorner').textContent!==(bassFlow?'Bass':'Vocal'))$('pianoRollCorner').textContent=bassFlow?'Bass':'Vocal';panel.style.setProperty('--piano-row',row+'px');panel.style.setProperty('--piano-label',Math.min(14,Math.max(6,row-1))+'px');
   if(force||sig!==signature){signature=sig;grid.style.width=width+'px';grid.style.height=height+'px';grid.style.backgroundSize=step*zoom+'px '+row+'px';keyboard.style.height=height+'px';grid.replaceChildren();keyboard.replaceChildren();
    keys.forEach((m,i)=>{const k=document.createElement('button');k.className='piano-key '+(black(m)?'black':'white')+(i&&keys[i-1]-m>1?' pitch-gap':'');k.dataset.midi=m;k.textContent=label(m);k.setAttribute('aria-label','Play '+label(m));k.title='Play '+label(m);k.style.setProperty('top',i*row+'px','important');k.disabled=busy||exporting;k.onclick=()=>void audition(m);keyboard.append(k);});
    visible.forEach(n=>{const index=keys.indexOf(n.midi);if(index<0)return;const btn=document.createElement('button');btn.className='piano-note'+(n.uncertain&&!n.manual?' uncertain':'');const noteWidth=Math.max(5,(Math.min(n.end,end)-Math.max(n.start,start))*zoom);btn.textContent=noteWidth>=28?label(n.midi):'';btn.dataset.index=n.index;btn.dataset.start=n.start;btn.dataset.end=n.end;btn.style.setProperty('left',Math.max(n.start,start)*zoom+'px','important');btn.style.setProperty('top',index*row+1+'px','important');btn.style.setProperty('width',noteWidth+'px','important');btn.title=`${label(n.midi)}, ${n.start.toFixed(2)} to ${n.end.toFixed(2)} seconds. Tap to correct`;btn.setAttribute('aria-label',btn.title);btn.onclick=()=>bassFlow?audition(n.midi):edit(n.index);grid.append(btn);});
@@ -122,9 +130,9 @@ window.BassPiano=(()=>{
    const playhead=document.createElement('div');playhead.id='pianoPlayhead';playhead.setAttribute('aria-hidden','true');grid.append(playhead);
    $('pianoTimeRuler').dataset.signature='';
   }
-  const playheadVisible=s.time>=start&&s.time<end;const active=new Set(lineNotes().filter(n=>s.playing&&playheadVisible&&s.time>=n.start&&s.time<n.end).map(n=>n.midi+s.transpose));
+  const playheadVisible=s.time>=start&&s.time<end;const active=new Set(visible.filter(n=>s.playing&&playheadVisible&&s.time>=n.start&&s.time<n.end).map(n=>n.midi));
   panel.querySelectorAll('.piano-note').forEach(el=>el.classList.toggle('active',s.playing&&playheadVisible&&s.time>=+el.dataset.start&&s.time<+el.dataset.end));panel.querySelectorAll('.piano-key').forEach(el=>{el.classList.toggle('active',active.has(+el.dataset.midi));el.classList.toggle('auditioning',auditionPitch===Number(el.dataset.midi));});
-  $('pianoPlayhead').style.left=s.time*zoom+'px';view.scrollTop=0;ruler();
+  $('pianoPlayhead').style.left=s.time*zoom+'px';view.scrollTop=0;ruler(s,layout);
  }
  async function addAtPlayhead(displayPitch,chosenTime=null){
   if(busy||exporting)return;const s=state();if(!s.buffer||!s.duration){void audition(displayPitch);return message('Import a song');}
@@ -141,7 +149,8 @@ window.BassPiano=(()=>{
   lineNotes().forEach((n,i)=>{if(n.end<=s.time||n.start>s.time+.18*rate||scheduled.has(i))return;const age=Math.max(0,s.time-n.start)/rate,length=(n.end-n.start)/rate;scheduled.set(i,{end:n.end,voice:player().tone(voice,n.midi+s.transpose,now+Math.max(0,n.start-s.time)/rate,length,sound,age,n.velocity)});});
  }
  async function unlock(extra=[]){voice??=new AudioContext();const selected=playbackSound(),transpose=state().transpose,mine=soundToken;if(voice.state!=='running')await voice.resume();await A().prepare(selected,voice,{notes:[...lineNotes().map(n=>({...n,midi:n.midi+transpose})),...extra]});if(mine!==soundToken||selected!==playbackSound())return false;preparedSound=selected;preparedTranspose=transpose;return true;}
- function setSolo(on){soundToken++;solo=!!on;stopVoices();if(timer)clearInterval(timer);timer=null;api?.solo(solo);if(rollActive){const mine=soundToken;preparedSound='';void unlock().then(ready=>{if(ready&&mine===soundToken)transport();}).catch(()=>{if(mine===soundToken)message('Sound unavailable');});timer=setInterval(transport,35);}if(api){$('pianoSolo').setAttribute('aria-pressed',String(solo));$('pianoSolo').innerHTML=solo?'Hear<br>song':bassFlow?'Bass<br>only':'Melody<br>only';}}
+ function setSolo(on){soundToken++;solo=!!on;stopVoices();if(timer)clearInterval(timer);timer=null;api?.solo(solo);if(rollActive){const mine=soundToken;preparedSound='';void unlock().then(ready=>{if(ready&&mine===soundToken)transport();}).catch(()=>{if(mine===soundToken)message('Sound unavailable');});timer=setInterval(transport,35);}if(api){$('pianoSolo').setAttribute('aria-pressed',String(solo));const soloLabel=solo?'Hear<br>song':bassFlow?'Bass<br>only':'Melody<br>only';
+  if($('pianoSolo').innerHTML!==soloLabel)$('pianoSolo').innerHTML=soloLabel;}}
  async function audition(midi){const mine=soundToken;try{if(await unlock([{midi,velocity:80}])&&mine===soundToken){player().tone(voice,midi,voice.currentTime,.65,playbackSound());clearTimeout(auditionTimer);auditionPitch=midi;render();auditionTimer=setTimeout(()=>{auditionPitch=null;render();},750);}}catch{message('Sound unavailable');}}
  function edit(index=null){if(busy||exporting)return message('Pause melody first');api.pause();editing=index;const s=state(),n=index===null?{midi:60,start:Math.min(s.time,Math.max(0,s.duration-.1)),end:Math.min(s.duration,s.time+.4)}:data.notes[index];$('pianoPitch').value=n.midi+s.transpose;$('pianoStart').value=n.start.toFixed(3);$('pianoEnd').value=n.end.toFixed(3);$('pianoDelete').hidden=index===null;$('pianoEditError').textContent='';$('pianoEditor').showModal();}
  function commit(remove=false){const s=state(),midi=Number($('pianoPitch').value)-s.transpose,start=Number($('pianoStart').value),end=Number($('pianoEnd').value);if(!remove&&(!Number.isInteger(midi)||midi<21||midi>108||!Number.isFinite(start+end)||start<0||end<=start||end>s.duration+.001)){$('pianoEditError').textContent='Check note times';return;}

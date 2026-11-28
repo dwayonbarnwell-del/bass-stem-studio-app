@@ -30,4 +30,9 @@ html body #bassLibraryDialog [hidden]{display:none!important}
 html body #bassLibraryDialog .library-toolbar button{width:100%!important;min-width:0!important;min-height:52px!important;height:100%!important;overflow-wrap:anywhere}
 html body #bassLibraryDialog #libraryClose{background:#413042!important;border-color:#886780!important}
 #bassLibraryDialog .library-heading>div{min-width:0;flex:1}
-#bassLibraryDialog #libraryClose{flex-shrink:0}
+html body dialog#bassLibraryDialog .library-heading :is(#libraryClose,#libraryRefresh){width:44px!important;min-width:44px!important;height:44px!important;min-height:44px!important;padding:0!important;flex:none;font-size:22px!important;background:#20394d!important;border-color:#57758a!important}
+
+#bassLibraryDialog .library-method{display:grid;gap:6px;margin:16px 0 8px;font-weight:700}
+#bassLibraryDialog #libraryMethod{box-sizing:border-box;width:100%;min-width:0}
+#bassLibraryDialog :is(#libraryHint,#libraryCheckStatus,#libraryStatus):empty{display:none}
+#bassLibraryDialog #libraryCheckStatus{line-height:1.45;overflow-wrap:anywhere;font-variant-numeric:tabular-nums}
