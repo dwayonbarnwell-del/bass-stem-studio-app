@@ -15006,9 +15006,38 @@ window.BassLibrary=(()=>{
   }
 
   let maintenance=false,stopMaintenance=false;
+  let trialDownload='';
+  async function prepareDownload(file){
+    if(!file||busy)return;
+    const button=el('libraryCheck'),method=el('libraryMethod'),report=el('libraryCheckStatus'),link=el('libraryTrialDownload');
+    if(trialDownload)URL.revokeObjectURL(trialDownload);
+    trialDownload='';link.hidden=true;link.removeAttribute('href');
+    busy=true;maintenance=true;stopMaintenance=false;render();
+    button.textContent='Stop check';method.disabled=true;
+    const stopped=()=>stopMaintenance||!dialog.open;
+    const started=performance.now();
+    try{
+      report.textContent='Reading '+file.name;
+      const project=await readProject(file);metadata(project,file);
+      if(window.BassBacking.canRestore(project.analysis.bassBacking,project.source.duration)&&project.analysis.bassBacking.version===2){
+        report.textContent='Already ready · 1 skipped';return;
+      }
+      const result=await hooks.prepareLibraryBacking(project,stopped,p=>{report.textContent=file.name+' · '+p+'%';},true);
+      if(stopped())return;
+      project.analysis.bassBacking=result.backing;project.source.duration=result.backing.duration;
+      trialDownload=URL.createObjectURL(projectBlob(project));link.href=trialDownload;
+      link.download=file.name.replace(SUPPORTED,'')+' (mute ready).bassstudio';link.hidden=false;
+      report.textContent='Cloud trial ready in '+Math.round((performance.now()-started)/1000)+' seconds.';
+      await result.clearParts().catch(()=>{});
+    }catch(e){report.textContent=stopped()?'Stopped.':errorText(e);}
+    finally{busy=false;maintenance=false;method.disabled=false;button.textContent='Check and fix files';render();}
+  }
   async function checkLibrary(){
     if(maintenance){stopMaintenance=true;stopScan();return;}
     if(busy)return;
+    if(el('libraryMethod').value==='file'){
+      const picker=el('libraryTrialFile');picker.value='';picker.click();return;
+    }
     const activeScan=scanning?backgroundScan:null;
     busy=true;maintenance=true;stopMaintenance=false;render();
     const button=el('libraryCheck'),report=el('libraryCheckStatus');
@@ -15079,9 +15108,10 @@ window.BassLibrary=(()=>{
   function build(){
     if(dialog)return;
     dialog=document.createElement('dialog');dialog.id='bassLibraryDialog';dialog.className='bass-library';dialog.setAttribute('aria-labelledby','libraryTitle');
-    dialog.innerHTML='<div class="library-heading"><div><h2 id="libraryTitle">Song library</h2><p id="libraryLocation"></p></div><button id="libraryClose" type="button">Close</button></div><div class="library-toolbar"><button id="libraryChoose" type="button">Choose save folder</button><button id="libraryReconnect" type="button">Reconnect folder</button><button id="libraryDevice" type="button">Save in app</button><button id="libraryOpenFile" type="button">Open saved file</button><button id="libraryAdd" type="button">Import saved file</button><button id="libraryBatch" type="button">Batch ZIP</button><button id="libraryCheck" type="button">Check and fix files</button><button id="libraryRefresh" type="button">Refresh</button><button id="libraryStop" type="button" hidden>Stop checking</button></div><label>Mute processing <select id="libraryMethod"><option value="device">On this device</option><option value="pilot">RunPod · 1 song (paid)</option><option value="batch">RunPod · remaining songs (paid)</option></select></label><p id="libraryCheckStatus" role="status"></p><p id="libraryHint"></p><div class="library-filters"><div><label for="librarySearch">Search songs</label><input id="librarySearch" type="search" placeholder="Title, artist, key or BPM" autocomplete="off"></div><div><label for="librarySort">Sort by</label><select id="librarySort"><option value="name">Alphabetical (A–Z)</option><option value="recent">Recently saved</option></select></div></div><div class="library-summary"><span id="libraryCount"></span><span id="libraryStatus" role="status" aria-live="polite"></span></div><ul id="librarySongs"></ul><input id="libraryOpenInput" type="file" accept=".bassstudio,.bssproject,.json,application/json" hidden><input id="libraryFiles" type="file" accept=".bassstudio,.bssproject,.json,application/json" multiple hidden>';
+    dialog.innerHTML='<div class="library-heading"><div><h2 id="libraryTitle">Song library</h2><p id="libraryLocation"></p></div><button id="libraryClose" type="button">Close</button></div><div class="library-toolbar"><button id="libraryChoose" type="button">Choose save folder</button><button id="libraryReconnect" type="button">Reconnect folder</button><button id="libraryDevice" type="button">Save in app</button><button id="libraryOpenFile" type="button">Open saved file</button><button id="libraryAdd" type="button">Import saved file</button><button id="libraryBatch" type="button">Batch ZIP</button><button id="libraryCheck" type="button">Check and fix files</button><button id="libraryRefresh" type="button">Refresh</button><button id="libraryStop" type="button" hidden>Stop checking</button></div><label>Mute processing <select id="libraryMethod"><option value="device">On this device</option><option value="pilot">RunPod · 1 song (paid)</option><option value="file">RunPod · choose file to download (paid)</option><option value="batch">RunPod · remaining songs (paid)</option></select></label><p id="libraryCheckStatus" role="status"></p><input id="libraryTrialFile" type="file" accept=".bassstudio,.bssproject,.json" hidden><a id="libraryTrialDownload" class="library-download" hidden>Download prepared song</a><p id="libraryHint"></p><div class="library-filters"><div><label for="librarySearch">Search songs</label><input id="librarySearch" type="search" placeholder="Title, artist, key or BPM" autocomplete="off"></div><div><label for="librarySort">Sort by</label><select id="librarySort"><option value="name">Alphabetical (A–Z)</option><option value="recent">Recently saved</option></select></div></div><div class="library-summary"><span id="libraryCount"></span><span id="libraryStatus" role="status" aria-live="polite"></span></div><ul id="librarySongs"></ul><input id="libraryOpenInput" type="file" accept=".bassstudio,.bssproject,.json,application/json" hidden><input id="libraryFiles" type="file" accept=".bassstudio,.bssproject,.json,application/json" multiple hidden>';
     document.body.append(dialog);
     el('libraryCheck').onclick=checkLibrary;
+    el('libraryTrialFile').onchange=e=>void prepareDownload(e.target.files?.[0]);
     el('libraryClose').onclick=()=>dialog.close();
     dialog.addEventListener('close',()=>{stopMaintenance=true;if(opening&&!opening.ready)opening.controller.abort();stopScan();document.getElementById('importProjectBtn')?.focus();});
     el('librarySearch').oninput=render;el('librarySort').onchange=render;
@@ -15897,7 +15927,7 @@ window.BassBatch = (() => {
 <script>
 (() => {
   'use strict';
-  const APP_VERSION='RC424';
+  const APP_VERSION='RC425';
   // Compatibility for previously saved loop projects; loop sharing has been removed.
   function validLegacySharedLoop(project){
     const r=project?.sharedLoop;
