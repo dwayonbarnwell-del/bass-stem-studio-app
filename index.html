@@ -15897,7 +15897,7 @@ window.BassBatch = (() => {
 <script>
 (() => {
   'use strict';
-  const APP_VERSION='RC423';
+  const APP_VERSION='RC424';
   // Compatibility for previously saved loop projects; loop sharing has been removed.
   function validLegacySharedLoop(project){
     const r=project?.sharedLoop;
@@ -21250,7 +21250,11 @@ window.BassBatch = (() => {
         pcm=pieces.map((_,i)=>new Blob([window.BassBacking.pcmPart(audio,i*2,offset,offset+count)]));
         if(id){
           const write=recoveryStore('results',s=>s.put({id,frames:count,parts:pcm}));
-          if(cloud){await write;await recoveryStore('results',s=>s.delete(id+':job'));}
+          if(cloud){
+            // Keep the paid job number if the larger temporary audio will not fit.
+            try{await write;await recoveryStore('results',s=>s.delete(id+':job'));}
+            catch(error){if(error.name!=='QuotaExceededError')throw error;}
+          }
           else await write.catch(()=>{});
         }
       }
@@ -21271,8 +21275,11 @@ window.BassBatch = (() => {
     const tracks=pieces.map(parts=>window.BassBacking.wav(parts,total,rate));
     const backing=await window.BassBacking.packLibraryTracks(tracks,total,source.duration,stop);
     return {backing,async clearParts(){
-      if(key)for(let first=0;first<total;first+=partSeconds*rate)
-        await recoveryStore('results',s=>s.delete(key+(cloud?':gpu-part:':':part:')+first/rate)).catch(()=>{});
+      if(key)for(let first=0;first<total;first+=partSeconds*rate){
+        const id=key+(cloud?':gpu-part:':':part:')+first/rate;
+        await recoveryStore('results',s=>s.delete(id)).catch(()=>{});
+        if(cloud)await recoveryStore('results',s=>s.delete(id+':job')).catch(()=>{});
+      }
     }};
   }
 
