@@ -849,16 +849,17 @@ window.BassLibrary=(()=>{
           metadata(project,file);
           if(project.analysis.bassBacking?.version===2&&window.BassBacking.canRestore(project.analysis.bassBacking,project.source.duration)){readyCount++;continue;}
           const started=performance.now();
-          const result=await hooks.prepareLibraryBacking(project,stopped,p=>show(file.name+' · '+p+'%'),cloud);
+          const result=await hooks.prepareLibraryBacking(project,stopped,p=>show(file.name+' · '+p+'%'),cloud,cloud&&!pilot);
           if(stopped())break;
           project.analysis.bassBacking=result.backing;project.source.duration=result.backing.duration;
           await save(project,null,target,{exact:true,maintenance:true});
           updated++;
           await result.clearParts().catch(()=>{});
           if(pilot){elapsed='Cloud trial saved in '+Math.round((performance.now()-started)/1000)+' seconds. ';break;}
-        }catch(e){if(stopped())break;recordFailure(row,e);if(cloud)break;}
+        }catch(e){if(stopped())break;if(cloud&&[401,402,403].includes(e.httpStatus)){elapsed='RunPod paused: '+errorText(e)+'\n';break;}
+          recordFailure(row,e);if(pilot)break;}
       }
-      show((stopped()?'Stopped. ':'')+elapsed+failed.join(', '));
+      show((stopped()?'Stopped. ':'')+elapsed+(failed.length?'Review these songs:\n'+failed.join('\n'):''));
     }catch(e){report.textContent=stopped()?'Check stopped.':errorText(e);}
     finally{method.disabled=false;busy=false;maintenance=false;button.textContent='Check and fix files';render();}
   }

@@ -15114,16 +15114,17 @@ window.BassLibrary=(()=>{
           metadata(project,file);
           if(project.analysis.bassBacking?.version===2&&window.BassBacking.canRestore(project.analysis.bassBacking,project.source.duration)){readyCount++;continue;}
           const started=performance.now();
-          const result=await hooks.prepareLibraryBacking(project,stopped,p=>show(file.name+' · '+p+'%'),cloud);
+          const result=await hooks.prepareLibraryBacking(project,stopped,p=>show(file.name+' · '+p+'%'),cloud,cloud&&!pilot);
           if(stopped())break;
           project.analysis.bassBacking=result.backing;project.source.duration=result.backing.duration;
           await save(project,null,target,{exact:true,maintenance:true});
           updated++;
           await result.clearParts().catch(()=>{});
           if(pilot){elapsed='Cloud trial saved in '+Math.round((performance.now()-started)/1000)+' seconds. ';break;}
-        }catch(e){if(stopped())break;recordFailure(row,e);if(cloud)break;}
+        }catch(e){if(stopped())break;if(cloud&&[401,402,403].includes(e.httpStatus)){elapsed='RunPod paused: '+errorText(e)+'\n';break;}
+          recordFailure(row,e);if(pilot)break;}
       }
-      show((stopped()?'Stopped. ':'')+elapsed+failed.join(', '));
+      show((stopped()?'Stopped. ':'')+elapsed+(failed.length?'Review these songs:\n'+failed.join('\n'):''));
     }catch(e){report.textContent=stopped()?'Check stopped.':errorText(e);}
     finally{method.disabled=false;busy=false;maintenance=false;button.textContent='Check and fix files';render();}
   }
@@ -15950,7 +15951,7 @@ window.BassBatch = (() => {
 <script>
 (() => {
   'use strict';
-  const APP_VERSION='RC426';
+  const APP_VERSION='RC427';
   // Compatibility for previously saved loop projects; loop sharing has been removed.
   function validLegacySharedLoop(project){
     const r=project?.sharedLoop;
@@ -21222,11 +21223,12 @@ window.BassBatch = (() => {
     practiceWorker?.terminate();practiceWorker=null;
     activeWork?.reject(Error(reason||'Preparation cancelled.'));activeWork=null;
   }
-  async function cloudLibraryPart(source,start,end,recordId,apiKey,stop){
+  async function cloudLibraryPart(source,start,end,recordId,apiKey,stop,deferReview=false){
     const rate=44100,frames=Math.ceil((end-start)*rate),api='https://api.runpod.ai/v2/'+encodeURIComponent(RUNPOD_ENDPOINT);
     const decoder=new OfflineAudioContext(2,frames,rate);
     let record=await recoveryStore('results',s=>s.get(recordId));
     if(record&&!record.job){
+      if(deferReview)throw Error('Check the previous upload in RunPod job history before retrying.');
       const retry=await BassDialog.confirm('A previous upload has no job number. Check RunPod job history before paying to retry this part.',{title:'Review upload',accept:'Retry part'});
       if(!retry)throw Error('Upload needs review.');
       await recoveryStore('results',s=>s.delete(recordId));record=null;
@@ -21272,7 +21274,7 @@ window.BassBatch = (() => {
     return buffer;
   }
 
-  async function prepareLibraryBacking(project,cancelled,progress,cloud=false){
+  async function prepareLibraryBacking(project,cancelled,progress,cloud=false,deferReview=false){
     if(!masterAudio.paused||aiBusy||songImportBusy||window.BassBatch?.isRunning()||window.BassBacking.state().busy)
       throw Error('Finish playback or preparation first.');
     const stop=()=>cancelled()||!masterAudio.paused;
@@ -21282,7 +21284,7 @@ window.BassBatch = (() => {
     const key=identity?'mute-audio-v2:'+identity:'';
     if(cloud&&!identity)throw Error('Secure storage is required for cloud processing.');
     const apiKey=cloud?await getRunPodKey():null;
-    if(cloud&&!apiKey)throw Error('Connect RunPod to use cloud processing.');
+    if(cloud&&!apiKey)throw Object.assign(Error('Connect RunPod to use cloud processing.'),{httpStatus:401});
     const partSeconds=cloud?10:20;
     const source=await ctx.decodeAudioData(bytes.buffer);
     const pieces=[[],[],[]],rate=44100,total=Math.round(source.duration*rate);
@@ -21301,7 +21303,7 @@ window.BassBatch = (() => {
       let audio;
       if(!pcm){
         const end=Math.min(source.duration,last/rate+.4);
-        audio=cloud?await cloudLibraryPart(source,start,end,id+':job',apiKey,stop):await separatePracticeStem(start,end,
+        audio=cloud?await cloudLibraryPart(source,start,end,id+':job',apiKey,stop,deferReview):await separatePracticeStem(start,end,
         p=>progress(Math.min(99,Math.floor((first+(last-first)*p/100)*100/total))),stop,'rehearsal',source);
         const offset=Math.round(first-start*rate);
         pcm=pieces.map((_,i)=>new Blob([window.BassBacking.pcmPart(audio,i*2,offset,offset+count)]));
