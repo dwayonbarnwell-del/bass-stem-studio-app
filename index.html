@@ -15104,25 +15104,48 @@ window.BassLibrary=(()=>{
           pending.push(row);
         }catch(e){recordFailure(row,e);}
       }
-      for(const row of pending){
-        if(stopped())break;
+      const review=new Map();
+      let paused=false;
+      async function processRow(row,retrying=false){
+        let preparing=false;
         try{
-          show(row.filename);
+          show((retrying?'Retrying · ':'')+row.filename);
           const file=await rowFile(row),target=openedFiles.get(file);
           const project=await readProject(file);
-          if(isChordCatalogue(project)){other++;continue;}
+          if(isChordCatalogue(project)){other++;return;}
           metadata(project,file);
-          if(project.analysis.bassBacking?.version===2&&window.BassBacking.canRestore(project.analysis.bassBacking,project.source.duration)){readyCount++;continue;}
+          if(project.analysis.bassBacking?.version===2&&window.BassBacking.canRestore(project.analysis.bassBacking,project.source.duration)){readyCount++;return;}
           const started=performance.now();
-          const result=await hooks.prepareLibraryBacking(project,stopped,p=>show(file.name+' · '+p+'%'),cloud,cloud&&!pilot);
-          if(stopped())break;
+          preparing=true;
+          const policy=retrying?{approvedPart:review.get(row)?.part}:cloud&&!pilot;
+          const result=await hooks.prepareLibraryBacking(project,stopped,p=>show(file.name+' · '+p+'%'),cloud,policy);
+          preparing=false;
+          if(stopped())return;
           project.analysis.bassBacking=result.backing;project.source.duration=result.backing.duration;
           await save(project,null,target,{exact:true,maintenance:true});
           updated++;
           await result.clearParts().catch(()=>{});
-          if(pilot){elapsed='Cloud trial saved in '+Math.round((performance.now()-started)/1000)+' seconds. ';break;}
-        }catch(e){if(stopped())break;if(cloud&&[401,402,403].includes(e.httpStatus)){elapsed='RunPod paused: '+errorText(e)+'\n';break;}
-          recordFailure(row,e);if(pilot)break;}
+          if(pilot)elapsed='Cloud trial saved in '+Math.round((performance.now()-started)/1000)+' seconds. ';
+        }catch(e){
+          if(stopped())return;
+          if(cloud&&[401,402,403].includes(e.httpStatus)){elapsed='RunPod paused: '+errorText(e)+'\n';paused=true;return;}
+          if(cloud&&!pilot&&preparing&&!retrying)review.set(row,{error:e,part:e.reviewPart});
+          else recordFailure(row,e);
+        }
+      }
+      for(const row of pending){
+        if(stopped()||paused)break;
+        await processRow(row);
+        if(pilot)break;
+      }
+      if(review.size){
+        const retry=!stopped()&&!paused&&await window.BassDialog.confirm(
+          'Retry '+review.size+' song'+(review.size===1?'':'s')+' with RunPod? Completed parts are reused. Resubmitted parts may be charged again.',
+          {title:'Retry review songs',accept:'Retry with RunPod'});
+        for(const [row,issue] of review){
+          if(retry&&!stopped()&&!paused)await processRow(row,true);
+          else recordFailure(row,issue.error);
+        }
       }
       show((stopped()?'Stopped. ':'')+elapsed+(failed.length?'Review these songs:\n'+failed.join('\n'):''));
     }catch(e){report.textContent=stopped()?'Check stopped.':errorText(e);}
@@ -15951,7 +15974,7 @@ window.BassBatch = (() => {
 <script>
 (() => {
   'use strict';
-  const APP_VERSION='RC427';
+  const APP_VERSION='RC428';
   // Compatibility for previously saved loop projects; loop sharing has been removed.
   function validLegacySharedLoop(project){
     const r=project?.sharedLoop;
@@ -21228,8 +21251,9 @@ window.BassBatch = (() => {
     const decoder=new OfflineAudioContext(2,frames,rate);
     let record=await recoveryStore('results',s=>s.get(recordId));
     if(record&&!record.job){
-      if(deferReview)throw Error('Check the previous upload in RunPod job history before retrying.');
-      const retry=await BassDialog.confirm('A previous upload has no job number. Check RunPod job history before paying to retry this part.',{title:'Review upload',accept:'Retry part'});
+      const approved=deferReview?.approvedPart===recordId;
+      if(deferReview&&!approved)throw Object.assign(Error('Previous upload has no job number.'),{reviewPart:recordId});
+      const retry=approved||await BassDialog.confirm('A previous upload has no job number. Check RunPod job history before paying to retry this part.',{title:'Review upload',accept:'Retry part'});
       if(!retry)throw Error('Upload needs review.');
       await recoveryStore('results',s=>s.delete(recordId));record=null;
     }
@@ -21245,9 +21269,10 @@ window.BassBatch = (() => {
         response=await runPodFetch(api+'/run',apiKey,{method:'POST',body:JSON.stringify({input:{action:'library_mutes',filename:'clip.wav',audio_base64:audio},policy:{executionTimeout:180000,ttl:600000}})},1);
       }catch(error){
         if([400,401,403,404,413,422,429].includes(error.httpStatus))await recoveryStore('results',s=>s.delete(recordId));
+        else error.reviewPart=recordId;
         throw error;
       }
-      if(!response.id)throw Error('RunPod did not return a job number.');
+      if(!response.id)throw Object.assign(Error('RunPod did not return a job number.'),{reviewPart:recordId});
       record={id:recordId,job:response.id};
       await recoveryStore('results',s=>s.put(record));
     }
@@ -21263,15 +21288,23 @@ window.BassBatch = (() => {
       try{response=await runPodFetch(api+'/status/'+encodeURIComponent(record.job),apiKey,{method:'GET'},2);}
       catch(error){if(error.httpStatus===404)await recoveryStore('results',s=>s.delete(recordId));throw error;}
     }
-    const result=response.output;
-    if(result?.version!==1||result.frames!==frames||result.tracks?.length!==3)throw Error('Invalid cloud mute tracks.');
-    const buffer=new AudioBuffer({numberOfChannels:6,sampleRate:rate,length:frames});
-    for(const [index,encoded] of result.tracks.entries()){
-      const track=await decoder.decodeAudioData(base64ToUint8Array(encoded).buffer);
-      if(track.numberOfChannels!==2||track.length!==frames)throw Error('Cloud mute track timing mismatch.');
-      for(let ch=0;ch<2;ch++)buffer.copyToChannel(track.getChannelData(ch),index*2+ch);
+    // A completed job with unusable audio must not be replayed on every retry.
+    try{
+      const result=response.output;
+      if(result?.version!==1||result.frames!==frames||result.tracks?.length!==3)throw Error('Invalid cloud mute tracks.');
+      const buffer=new AudioBuffer({numberOfChannels:6,sampleRate:rate,length:frames});
+      for(const [index,encoded] of result.tracks.entries()){
+        const track=await decoder.decodeAudioData(base64ToUint8Array(encoded).buffer);
+        if(track.numberOfChannels!==2||track.length!==frames)throw Error('Cloud mute track timing mismatch.');
+        for(let ch=0;ch<2;ch++)buffer.copyToChannel(track.getChannelData(ch),index*2+ch);
+      }
+      return buffer;
+    }catch(error){
+      if(error.name==='EncodingError'||error.message==='Invalid cloud mute tracks.'||error.message==='Cloud mute track timing mismatch.'){
+        await recoveryStore('results',s=>s.delete(recordId));
+      }
+      throw error;
     }
-    return buffer;
   }
 
   async function prepareLibraryBacking(project,cancelled,progress,cloud=false,deferReview=false){

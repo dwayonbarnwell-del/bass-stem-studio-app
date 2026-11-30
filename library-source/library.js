@@ -839,25 +839,48 @@ window.BassLibrary=(()=>{
           pending.push(row);
         }catch(e){recordFailure(row,e);}
       }
-      for(const row of pending){
-        if(stopped())break;
+      const review=new Map();
+      let paused=false;
+      async function processRow(row,retrying=false){
+        let preparing=false;
         try{
-          show(row.filename);
+          show((retrying?'Retrying · ':'')+row.filename);
           const file=await rowFile(row),target=openedFiles.get(file);
           const project=await readProject(file);
-          if(isChordCatalogue(project)){other++;continue;}
+          if(isChordCatalogue(project)){other++;return;}
           metadata(project,file);
-          if(project.analysis.bassBacking?.version===2&&window.BassBacking.canRestore(project.analysis.bassBacking,project.source.duration)){readyCount++;continue;}
+          if(project.analysis.bassBacking?.version===2&&window.BassBacking.canRestore(project.analysis.bassBacking,project.source.duration)){readyCount++;return;}
           const started=performance.now();
-          const result=await hooks.prepareLibraryBacking(project,stopped,p=>show(file.name+' · '+p+'%'),cloud,cloud&&!pilot);
-          if(stopped())break;
+          preparing=true;
+          const policy=retrying?{approvedPart:review.get(row)?.part}:cloud&&!pilot;
+          const result=await hooks.prepareLibraryBacking(project,stopped,p=>show(file.name+' · '+p+'%'),cloud,policy);
+          preparing=false;
+          if(stopped())return;
           project.analysis.bassBacking=result.backing;project.source.duration=result.backing.duration;
           await save(project,null,target,{exact:true,maintenance:true});
           updated++;
           await result.clearParts().catch(()=>{});
-          if(pilot){elapsed='Cloud trial saved in '+Math.round((performance.now()-started)/1000)+' seconds. ';break;}
-        }catch(e){if(stopped())break;if(cloud&&[401,402,403].includes(e.httpStatus)){elapsed='RunPod paused: '+errorText(e)+'\n';break;}
-          recordFailure(row,e);if(pilot)break;}
+          if(pilot)elapsed='Cloud trial saved in '+Math.round((performance.now()-started)/1000)+' seconds. ';
+        }catch(e){
+          if(stopped())return;
+          if(cloud&&[401,402,403].includes(e.httpStatus)){elapsed='RunPod paused: '+errorText(e)+'\n';paused=true;return;}
+          if(cloud&&!pilot&&preparing&&!retrying)review.set(row,{error:e,part:e.reviewPart});
+          else recordFailure(row,e);
+        }
+      }
+      for(const row of pending){
+        if(stopped()||paused)break;
+        await processRow(row);
+        if(pilot)break;
+      }
+      if(review.size){
+        const retry=!stopped()&&!paused&&await window.BassDialog.confirm(
+          'Retry '+review.size+' song'+(review.size===1?'':'s')+' with RunPod? Completed parts are reused. Resubmitted parts may be charged again.',
+          {title:'Retry review songs',accept:'Retry with RunPod'});
+        for(const [row,issue] of review){
+          if(retry&&!stopped()&&!paused)await processRow(row,true);
+          else recordFailure(row,issue.error);
+        }
       }
       show((stopped()?'Stopped. ':'')+elapsed+(failed.length?'Review these songs:\n'+failed.join('\n'):''));
     }catch(e){report.textContent=stopped()?'Check stopped.':errorText(e);}
