@@ -194,7 +194,7 @@ window.BassLibrary=(()=>{
       if(list.children[position]!==item)list.insertBefore(item,list.children[position]||null);
     }
     if(el('libraryStop'))el('libraryStop').hidden=!scanning;
-    for(const id of ['libraryChoose','libraryDevice','libraryReconnect','libraryRefresh','libraryOpenFile','libraryAdd','libraryBatch'])el(id).disabled=busy;
+    for(const id of ['libraryChoose','libraryDevice','libraryReconnect','libraryRefresh','libraryOpenFile','libraryAdd','libraryBatch','libraryExportList'])el(id).disabled=busy;
   }
   async function run(fn){
     if(busy)return;stopScan();busy=true;render();
@@ -887,11 +887,67 @@ window.BassLibrary=(()=>{
     finally{method.disabled=false;busy=false;maintenance=false;button.textContent='Check and fix files';render();}
   }
 
+  async function exportSongList(){
+    if(busy)return;
+    const current=scanning?backgroundScan:null;
+    busy=true;render();
+    try{
+      await (current||refresh());
+      if(!dialog.open)return;
+      if(folderAccess==='reconnect')throw Error('Reconnect your save folder to export the full list.');
+      if(!rows.length){status('No songs to export.');return;}
+      const titles=rows.map(row=>row.title||row.filename.replace(SUPPORTED,'')).sort((a,b)=>a.localeCompare(b,'en-GB',{numeric:true,sensitivity:'base'}));
+      const menu=document.createElement('dialog');
+      menu.id='songListExport';menu.setAttribute('aria-labelledby','songListHeading');
+      menu.innerHTML='<h2 id="songListHeading">Export song list</h2><p></p><div><button type="button" data-format="pdf">PDF</button><button type="button" data-format="rtf">Word</button><button type="button" data-format="json">JSON</button></div><button type="button" data-format="close">Close</button>';
+      const warning=el('libraryStatus').textContent;
+      menu.querySelector('p').textContent=titles.length+(titles.length===1?' song':' songs')+(warning?' · '+warning:'');
+      document.body.append(menu);
+      menu.addEventListener('close',()=>{menu.remove();el('libraryExportList').focus();},{once:true});
+      menu.onclick=event=>{
+        const format=event.target.dataset.format;
+        if(!format)return;
+        if(format==='close'){menu.close();return;}
+        if(format==='pdf'){
+          let frame=document.getElementById('songListPrint');
+          frame?.remove();frame=document.createElement('iframe');frame.id='songListPrint';
+          frame.title='Printable song list';frame.style.cssText='position:fixed;left:-10000px;top:0;width:800px;height:900px;border:0';
+          document.body.append(frame);
+          const doc=frame.contentDocument;
+          doc.title='Bass Stem Studio song list';
+          const style=doc.createElement('style');
+          style.textContent='@page{size:A4;margin:18mm}body{font:12pt/1.5 Arial,sans-serif;color:#182a3a}h1{font-size:21pt;margin:0}p{margin:0 0 12pt}li{break-inside:avoid;overflow-wrap:anywhere}';
+          doc.head.append(style);
+          const heading=doc.createElement('h1'),count=doc.createElement('p'),list=doc.createElement('ol');
+          heading.textContent='Song library';count.textContent=menu.querySelector('p').textContent;
+          for(const title of titles){const item=doc.createElement('li');item.textContent=title;list.append(item);}
+          doc.body.append(heading,count,list);
+          frame.contentWindow.addEventListener('afterprint',()=>setTimeout(()=>frame.remove(),0),{once:true});
+          frame.contentWindow.focus();frame.contentWindow.print();
+          return;
+        }
+        // RTF uses signed UTF-16 code units, including both halves of a surrogate pair.
+        const rtfText=value=>value.replace(/[\\{}]/g,'\\$&').replace(/[^\x20-\x7e]/g,c=>{
+          const n=c.charCodeAt(0);return '\\u'+(n>32767?n-65536:n)+'?';
+        });
+        const word=format==='rtf';
+        const body=word?'{\\rtf1\\ansi\\uc1\\deff0{\\fonttbl{\\f0 Arial;}}\\f0\\fs36\\b Song library\\b0\\par\\fs22 '+
+          rtfText(menu.querySelector('p').textContent)+'\\par\\par '+titles.map((title,i)=>(i+1)+'. '+rtfText(title)).join('\\par\n')+'}':JSON.stringify(titles,null,2);
+        const url=URL.createObjectURL(new Blob([body],{type:word?'application/rtf':'application/json'}));
+        const link=document.createElement('a');link.href=url;link.download='Bass Stem Studio song list.'+format;
+        document.body.append(link);link.click();link.remove();setTimeout(()=>URL.revokeObjectURL(url),60000);
+      };
+      menu.showModal();
+    }catch(error){if(error.name!=='AbortError')status(errorText(error));}
+    finally{busy=false;render();}
+  }
+
   function build(){
     if(dialog)return;
     dialog=document.createElement('dialog');dialog.id='bassLibraryDialog';dialog.className='bass-library';dialog.setAttribute('aria-labelledby','libraryTitle');
-    dialog.innerHTML='<div class="library-heading"><div><h2 id="libraryTitle">Song library</h2><p id="libraryLocation"></p></div><button id="libraryRefresh" type="button" aria-label="Refresh library" title="Refresh library">↻</button><button id="libraryClose" type="button" aria-label="Close library" title="Close library">×</button></div><div class="library-toolbar"><button id="libraryChoose" type="button">Choose save folder</button><button id="libraryReconnect" type="button">Reconnect folder</button><button id="libraryDevice" type="button">Save in app</button><button id="libraryOpenFile" type="button">Open file</button><button id="libraryAdd" type="button">Import file</button><button id="libraryBatch" type="button">Batch ZIP</button><button id="libraryCheck" type="button">Check and fix files</button><button id="libraryStop" type="button" hidden>Stop checking</button></div><label class="library-method">Mute processing <select id="libraryMethod"><option value="device">On this device</option><option value="pilot">RunPod · 1 song (paid)</option><option value="file">RunPod · select file (paid)</option><option value="batch">RunPod · remaining (paid)</option></select></label><p id="libraryCheckStatus" role="status"></p><input id="libraryTrialFile" type="file" accept=".bassstudio,.bssproject,.json" hidden><a id="libraryTrialDownload" class="library-download" hidden>Download prepared song</a><p id="libraryHint"></p><div class="library-filters"><div><label for="librarySearch">Search songs</label><input id="librarySearch" type="search" placeholder="Title, artist, key or BPM" autocomplete="off"></div><div><label for="librarySort">Sort</label><select id="librarySort"><option value="name">Alphabetical (A–Z)</option><option value="recent">Recently saved</option></select></div></div><div class="library-summary"><span id="libraryCount"></span><span id="libraryStatus" role="status" aria-live="polite"></span></div><ul id="librarySongs"></ul><input id="libraryOpenInput" type="file" accept=".bassstudio,.bssproject,.json,application/json" hidden><input id="libraryFiles" type="file" accept=".bassstudio,.bssproject,.json,application/json" multiple hidden>';
+    dialog.innerHTML='<div class="library-heading"><div><h2 id="libraryTitle">Song library</h2><p id="libraryLocation"></p></div><button id="libraryRefresh" type="button" aria-label="Refresh library" title="Refresh library">↻</button><button id="libraryClose" type="button" aria-label="Close library" title="Close library">×</button></div><div class="library-toolbar"><button id="libraryChoose" type="button">Choose save folder</button><button id="libraryReconnect" type="button">Reconnect folder</button><button id="libraryDevice" type="button">Save in app</button><button id="libraryOpenFile" type="button">Open file</button><button id="libraryAdd" type="button">Import file</button><button id="libraryExportList" type="button">Export list</button><button id="libraryBatch" type="button">Batch ZIP</button><button id="libraryCheck" type="button">Check and fix files</button><button id="libraryStop" type="button" hidden>Stop checking</button></div><label class="library-method">Mute processing <select id="libraryMethod"><option value="device">On this device</option><option value="pilot">RunPod · 1 song (paid)</option><option value="file">RunPod · select file (paid)</option><option value="batch">RunPod · remaining (paid)</option></select></label><p id="libraryCheckStatus" role="status"></p><input id="libraryTrialFile" type="file" accept=".bassstudio,.bssproject,.json" hidden><a id="libraryTrialDownload" class="library-download" hidden>Download prepared song</a><p id="libraryHint"></p><div class="library-filters"><div><label for="librarySearch">Search songs</label><input id="librarySearch" type="search" placeholder="Title, artist, key or BPM" autocomplete="off"></div><div><label for="librarySort">Sort</label><select id="librarySort"><option value="name">Alphabetical (A–Z)</option><option value="recent">Recently saved</option></select></div></div><div class="library-summary"><span id="libraryCount"></span><span id="libraryStatus" role="status" aria-live="polite"></span></div><ul id="librarySongs"></ul><input id="libraryOpenInput" type="file" accept=".bassstudio,.bssproject,.json,application/json" hidden><input id="libraryFiles" type="file" accept=".bassstudio,.bssproject,.json,application/json" multiple hidden>';
     document.body.append(dialog);
+    el('libraryExportList').onclick=exportSongList;
     el('libraryCheck').onclick=checkLibrary;
     el('libraryTrialFile').onchange=e=>void prepareDownload(e.target.files?.[0]);
     el('libraryClose').onclick=()=>dialog.close();

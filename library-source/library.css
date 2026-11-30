@@ -36,3 +36,10 @@ html body dialog#bassLibraryDialog .library-heading :is(#libraryClose,#libraryRe
 #bassLibraryDialog #libraryMethod{box-sizing:border-box;width:100%;min-width:0}
 #bassLibraryDialog :is(#libraryHint,#libraryCheckStatus,#libraryStatus):empty{display:none}
 #bassLibraryDialog #libraryCheckStatus{line-height:1.45;overflow-wrap:anywhere;font-variant-numeric:tabular-nums}
+
+#songListExport{box-sizing:border-box;width:min(340px,92vw);padding:18px;color:#eff6fa;background:#142936;border:1px solid #57758a;border-radius:14px}
+#songListExport::backdrop{background:#07121bbd}
+#songListExport h2,#songListExport p{margin:0 0 12px}
+#songListExport div{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
+#songListExport button{min-height:44px;padding:6px;color:#fff;background:#244052;border:1px solid #678395;border-radius:8px;font:inherit}
+#songListExport>button{width:100%;margin-top:12px}
