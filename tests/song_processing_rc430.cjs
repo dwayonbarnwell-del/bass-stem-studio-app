@@ -78,17 +78,17 @@ async function pipeline(){
   const env={assertSongSession(){},prepareAnalysisPartUpload:async(_,part,total,session,wanted)=>{
     events.push('encode'+part.index);signal.push(wanted);return {encoded:part.index};
   },submitPendingAnalysisParts:async(p,k,f,s,index,upload)=>{
-    if(index)assert.equal(upload.encoded,index);events.push('post'+index);
+    events.push('post'+index);
   },collectPendingAnalysisParts:async(p,k,s,index)=>{
     events.push('wait'+index);if(fail)throw Error('worker failed');return [index];
   }};
   vm.runInNewContext(fn,env);
   const result=await env.runBassAnalysisParts({parts},'test',{},1);
   assert.deepEqual(Array.from(result),[0,1,2]);
-  assert.deepEqual(events,['post0','encode1','wait0','post1','encode2','wait1','post2','wait2']);
+  assert.deepEqual(events,['post0','post1','wait0','post2','wait1','wait2']);
   fail=true;events.length=0;
   await assert.rejects(env.runBassAnalysisParts({parts},'test',{},1),/worker failed/);
-  assert.deepEqual(events,['post0','encode1','wait0']);assert(!signal.at(-1)());
+  assert.deepEqual(events,['post0','post1','wait0']);
 }
 async function newSongScope(){
   const html=fs.readFileSync('index.html','utf8'),i=html.indexOf('  async function identifyNewSongForMutes(');

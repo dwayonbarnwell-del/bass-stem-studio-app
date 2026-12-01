@@ -16037,7 +16037,7 @@ window.BassBatch = (() => {
 <script>
 (() => {
   'use strict';
-  const APP_VERSION='RC430';
+  const APP_VERSION='RC431';
   // Compatibility for previously saved loop projects; loop sharing has been removed.
   function validLegacySharedLoop(project){
     const r=project?.sharedLoop;
@@ -20106,24 +20106,23 @@ window.BassBatch = (() => {
 
   async function runBassAnalysisParts(pending,key,file,session){
     const results=[];
-    let preparing=null,active=true;
-    try{
-      for(const [i,part] of pending.parts.entries()){
-        const nextUpload=await preparing;
-        assertSongSession(session);
-        if(nextUpload?.error)throw nextUpload.error;
-        await submitPendingAnalysisParts(pending,key,file,session,part.index,nextUpload?.upload);
-        assertSongSession(session);
-        const next=pending.parts[i+1];
-        // Encode one passage while the GPU analyses this one. A successful result
-        // still gates the next paid submission, including when resuming after reload.
-        preparing=next&&!next.id&&!next.failedStatus&&!next.submitting
-          ?prepareAnalysisPartUpload(file,next,pending.parts.length,session,()=>active)
-            .then(upload=>({upload}),error=>({error})):null;
-        results.push(...await collectPendingAnalysisParts(pending,key,session,part.index));
+    for(const part of pending.parts){
+      if(part.failedStatus||(!part.id&&part.submitting)){
+        throw Error(part.label+' needs review before continuing analysis.');
       }
-      return results;
-    }finally{active=false;}
+    }
+    // Persist each job ID before sending the next passage. Collect in song order.
+    for(const [i,part] of pending.parts.entries()){
+      assertSongSession(session);
+      await submitPendingAnalysisParts(pending,key,file,session,part.index);
+      if(i>0){
+        const previous=pending.parts[i-1];
+        results.push(...await collectPendingAnalysisParts(pending,key,session,previous.index));
+      }
+    }
+    const last=pending.parts.at(-1);
+    if(last)results.push(...await collectPendingAnalysisParts(pending,key,session,last.index));
+    return results;
   }
 
   function selectSongAnalysisJob(file){
