@@ -14190,7 +14190,7 @@ html body :is(#phrasePanel,#rehearsalPhrases)>select[aria-label="Phrase labels"]
             <b>Bass Analysis</b>
             <span id="aiState"></span>
           </div>
-          <button class="btn good" id="aiAnalyse" disabled>Analyse Bass</button>
+          <button class="btn good" id="aiAnalyse" title="Analyse bass and prepare mute controls with RunPod for new songs" disabled>Analyse Bass</button>
         </div>
         <div class="ai-progress"><progress id="aiProgress" max="100" value="0" aria-label="Bass analysis progress"></progress><span id="aiProgressText">Ready for bass analysis</span></div>
         <div class="small ai-note"></div>
@@ -16027,9 +16027,9 @@ window.BassBatch = (() => {
 <script src="./ear-source/custom-flow-rc388.js?v=rc426"></script>
 <script src="./ear-source/trainer-rc266.js?v=rc393"></script>
 <script src="./fretflow-source/core.js?v=rc277"></script>
-<script src="./fretflow-source/practice-stems.js?v=rc420"></script>
+<script src="./fretflow-source/practice-stems.js?v=rc430"></script>
 <script src="./fretflow-source/bass-evidence.js?v=rc315"></script>
-<script src="./fretflow-source/backing.js?v=rc420"></script>
+<script src="./fretflow-source/backing.js?v=rc430"></script>
 <script src="./fretflow-source/view.js?v=rc411"></script>
 <script src="./fretflow-source/controls.js?v=rc303"></script>
 <script src="./song-view/core.js?v=rc308"></script>
@@ -16037,7 +16037,7 @@ window.BassBatch = (() => {
 <script>
 (() => {
   'use strict';
-  const APP_VERSION='RC429';
+  const APP_VERSION='RC430';
   // Compatibility for previously saved loop projects; loop sharing has been removed.
   function validLegacySharedLoop(project){
     const r=project?.sharedLoop;
@@ -16070,6 +16070,7 @@ window.BassBatch = (() => {
   // Each committed song owns its asynchronous work. An earlier import,
   // recovery or cloud response must never write into a newer song.
   let songSession=0, songLoadRequest=0, songImportBusy=false, stemPartRequest=0;
+  let newSongMuteSession=-1;
   const pendingStemLoads=new WeakMap();
   function assertSongSession(session){
     if(session!==songSession)throw new DOMException('Song replaced','AbortError');
@@ -16081,7 +16082,7 @@ window.BassBatch = (() => {
     updateProjectButtons();updateAnalysisToolsState();refreshBassPracticeToggle();
   }
   function replaceSongSession({preservePending=false}={}){
-    releasePracticeWorker();songSession++;currentProjectTarget=null;importedProjectFields=null;sourceEncoding=null;savedRehearsalPhrases=null;showProjectSave('');fretFlowStringCount=5;window.BassPracticeControls?.showControls();window.BassBacking?.reset();window.BassFretFlow?.invalidate();window.BassLoopFade?.reset();window.BassChordReview?.reset();window.BassSoundCheck?.cancel();window.BassTools?.cancelSession();window.BassRhythm?.cancel();window.BassLyrics?.cancel();window.BassPiano?.reset();
+    releasePracticeWorker();songSession++;lastRecoveryAudio=null;currentProjectTarget=null;importedProjectFields=null;sourceEncoding=null;savedRehearsalPhrases=null;showProjectSave('');fretFlowStringCount=5;window.BassPracticeControls?.showControls();window.BassBacking?.reset();window.BassFretFlow?.invalidate();window.BassLoopFade?.reset();window.BassChordReview?.reset();window.BassSoundCheck?.cancel();window.BassTools?.cancelSession();window.BassRhythm?.cancel();window.BassLyrics?.cancel();window.BassPiano?.reset();
     resetSongStructure();
     aiBusy=false;pendingResumeBusy=false;offlineAnalysisRunning=false;
     if(aiAnalyse)aiAnalyse.removeAttribute('aria-busy');
@@ -17102,6 +17103,7 @@ window.BassBatch = (() => {
       void cacheAudioForRecovery(activeAudioFile);
       if(request!==songLoadRequest)return false;
       const recoveredMelody=await melodyRecovery;
+      if(!project.analysis.bassBacking)await identifyNewSongForMutes(activeAudioFile,session);
       await backingLoad;
       if(request!==songLoadRequest)return false;
       if(recoveredMelody)queueMelodyProjectSave(true);
@@ -17687,6 +17689,7 @@ window.BassBatch = (() => {
       if(cacheForRecovery)await cacheAudioForRecovery(f);
       if(request!==songLoadRequest)return false;
       await restoreDeviceAnalysis();
+      if(offlineAnalysisReady&&!batchImport)await identifyNewSongForMutes(f,session);
       await restoreSavedMelody(window.BassPiano.exportData());
       if(request!==songLoadRequest)return false;
       importSucceeded=true;
@@ -18400,6 +18403,7 @@ window.BassBatch = (() => {
     });
   }
 
+  let lastRecoveryAudio=null;
   async function cacheAudioForRecovery(file){
     if(!file)return false;
     const signature=cloudFileSignature(file),session=songSession;
@@ -18414,17 +18418,20 @@ window.BassBatch = (() => {
         // Keep recovery audio for jobs set aside by the batch, even after the next song starts.
         const heldSignatures=new Set(batchHeldJobs().map(job=>job.signature).filter(Boolean));
         const keys=store.getAllKeys();
-        keys.onsuccess=()=>{for(const key of keys.result)if(key!==signature&&key!==pendingSignature&&!heldSignatures.has(key))store.delete(key);};
-        store.put({
-          signature,
-          name:file.name||'audio.mp3',
-          type:file.type||'audio/mpeg',
-          lastModified:Number(file.lastModified)||Date.now(),
-          size:Number(file.size)||0,
-          blob:file,
-          cachedAt:Date.now()
-        });
-        tx.oncomplete=()=>resolve(true);
+        keys.onsuccess=()=>{
+          for(const key of keys.result)if(key!==signature&&key!==pendingSignature&&!heldSignatures.has(key))store.delete(key);
+          if(lastRecoveryAudio===file&&keys.result.includes(signature))return;
+          store.put({
+            signature,
+            name:file.name||'audio.mp3',
+            type:file.type||'audio/mpeg',
+            lastModified:Number(file.lastModified)||Date.now(),
+            size:Number(file.size)||0,
+            blob:file,
+            cachedAt:Date.now()
+          });
+        };
+        tx.oncomplete=()=>{if(session===songSession)lastRecoveryAudio=file;resolve(true);};
         tx.onerror=()=>reject(tx.error||new Error('Could not save recovery audio.'));
         tx.onabort=()=>reject(tx.error||new Error('Could not save recovery audio.'));
       });
@@ -18562,7 +18569,7 @@ window.BassBatch = (() => {
     return kbps<80 ? Math.min(sampleRate,kbps<48?16000:22050) : sampleRate;
   }
 
-  async function encodeAudioBufferForAnalysis(audioBuffer,kbps,startSeconds=0,endSeconds=null,progressLabel='',session=songSession){
+  async function encodeAudioBufferForAnalysis(audioBuffer,kbps,startSeconds=0,endSeconds=null,progressLabel='',session=songSession,wanted=null){
     const lame=await ensureLargeSongEncoder();
     assertSongSession(session);
     const targetRate=analysisMp3SampleRate(Math.round(audioBuffer.sampleRate||44100),kbps);
@@ -18599,6 +18606,7 @@ window.BassBatch = (() => {
 
     for(let offset=0;offset<total;offset+=blockSize){
       assertSongSession(session);
+      if(wanted&&!wanted())throw new Error('Preparation cancelled.');
       const len=Math.min(blockSize,total-offset);
       const sourceStart=startSample+offset;
       for(let i=0;i<len;i++){
@@ -19645,7 +19653,7 @@ window.BassBatch = (() => {
     });
   }
 
-  async function prepareAnalysisPartUpload(file,part,totalParts,session=songSession){
+  async function prepareAnalysisPartUpload(file,part,totalParts,session=songSession,wanted=null){
     assertSongSession(session);
     const wholeSong=totalParts===1 && part.audioStart<=.001 && Math.abs(part.audioEnd-buffer.duration)<.05;
     if(wholeSong && file.size<=RUNPOD_RUN_RAW_SAFE_BYTES){
@@ -19654,8 +19662,8 @@ window.BassBatch = (() => {
 
     const rates=[ANALYSIS_PART_BITRATE_KBPS,224,192,160,144,128];
     for(const rate of rates){
-      const label=part.label==='Melody'?'Preparing melody':`Preparing ${part.label} of ${totalParts} — keep this screen open`;
-      const blob=await encodeAudioBufferForAnalysis(buffer,rate,part.audioStart,part.audioEnd,label,session);
+      const label=wanted?'':part.label==='Melody'?'Preparing melody':`Preparing ${part.label} of ${totalParts} — keep this screen open`;
+      const blob=await encodeAudioBufferForAnalysis(buffer,rate,part.audioStart,part.audioEnd,label,session,wanted);
       assertSongSession(session);
       if(blob.size<=RUNPOD_RUN_RAW_SAFE_BYTES){
         const base=(file.name||'song').replace(/\.[^.]+$/,'');
@@ -19679,7 +19687,7 @@ window.BassBatch = (() => {
     };
   }
 
-  async function submitPendingAnalysisParts(pending,key,file,session=songSession,onlyIndex=null){
+  async function submitPendingAnalysisParts(pending,key,file,session=songSession,onlyIndex=null,prepared=null){
     assertSongSession(session);
     const total=pending.parts.length;
     await cacheAudioForRecovery(file);
@@ -19694,7 +19702,7 @@ window.BassBatch = (() => {
 
       aiStatus(`Preparing ${part.label} of ${total} — keep this screen open`,
                Math.max(2,Math.round((i/Math.max(1,total))*12)));
-      const upload=await prepareAnalysisPartUpload(file,part,total,session);
+      const upload=prepared||await prepareAnalysisPartUpload(file,part,total,session);
       assertSongSession(session);
 
       aiStatus(`Uploading ${part.label} of ${total} — keep this screen open`,
@@ -20067,6 +20075,10 @@ window.BassBatch = (() => {
     try{await activateAnalysisPart(0,{seek:false});}
     catch(error){assertSongSession(session);toolsMessage('Notes and chords are ready. The backing audio could not be opened.');}
     assertSongSession(session);
+    if(pending.newSongMutes&&!importedProjectFields&&!window.BassBatch?.isRunning()){
+      await identifyNewSongForMutes(activeAudioFile,session,true);
+      assertSongSession(session);
+    }
     currentRehearsalVersion=String(parts[0]?.rehearsalVersion||'');
     drawAll();updateProjectButtons();await persistAnalysisRecovery();
 
@@ -20075,6 +20087,43 @@ window.BassBatch = (() => {
       partCount:parts.length,
       bassStemReady:parts.every(p=>!!p.bassBase64)
     };
+  }
+
+  async function identifyNewSongForMutes(file,session,fresh=false){
+    if(!file||session!==songSession||!storedRunPodKey())return;
+    if(fresh)newSongMuteSession=session;
+    try{
+      const identity=await structureAudioIdentity(file);
+      if(!identity||session!==songSession)return;
+      const id='new-song-mutes-v1:'+identity;
+      if(fresh)await recoveryStore('results',s=>s.put({id,newSong:true,savedAt:Date.now()}));
+      else{
+        const record=await recoveryStore('results',s=>s.get(id));
+        if(record?.newSong&&session===songSession)newSongMuteSession=session;
+      }
+    }catch{/* Only this device's completed new analysis may start paid mutes. */}
+  }
+
+  async function runBassAnalysisParts(pending,key,file,session){
+    const results=[];
+    let preparing=null,active=true;
+    try{
+      for(const [i,part] of pending.parts.entries()){
+        const nextUpload=await preparing;
+        assertSongSession(session);
+        if(nextUpload?.error)throw nextUpload.error;
+        await submitPendingAnalysisParts(pending,key,file,session,part.index,nextUpload?.upload);
+        assertSongSession(session);
+        const next=pending.parts[i+1];
+        // Encode one passage while the GPU analyses this one. A successful result
+        // still gates the next paid submission, including when resuming after reload.
+        preparing=next&&!next.id&&!next.failedStatus&&!next.submitting
+          ?prepareAnalysisPartUpload(file,next,pending.parts.length,session,()=>active)
+            .then(upload=>({upload}),error=>({error})):null;
+        results.push(...await collectPendingAnalysisParts(pending,key,session,part.index));
+      }
+      return results;
+    }finally{active=false;}
   }
 
   function selectSongAnalysisJob(file){
@@ -20106,15 +20155,11 @@ window.BassBatch = (() => {
       if(forceFreshAnalysis&&!matching){await persistAnalysisRecovery();assertSongSession(session);pending=null;}
       if(!pending||!matching){
         pending=makePendingPartGroup(file,signature);
+        if(!forceFreshAnalysis&&!importedProjectFields&&!window.BassBatch?.isRunning())pending.newSongMutes=true;
         savePendingRunPodJob(pending);
       }
 
-      const finalParts=[];
-      for(const part of pending.parts){
-        await submitPendingAnalysisParts(pending,key,file,session,part.index);
-        assertSongSession(session);
-        finalParts.push(...await collectPendingAnalysisParts(pending,key,session,part.index));
-      }
+      const finalParts=await runBassAnalysisParts(pending,key,file,session);
       assertSongSession(session);
       const result=await applySegmentedRunPodResults(pending,finalParts,session);
       assertSongSession(session);
@@ -20176,11 +20221,7 @@ window.BassBatch = (() => {
       }
 
       pending=readPendingRunPodJob()||pending;
-      const finalParts=[];
-      for(const part of pending.parts){
-        await submitPendingAnalysisParts(pending,key,activeAudioFile,session,part.index);assertSongSession(session);
-        finalParts.push(...await collectPendingAnalysisParts(pending,key,session,part.index));assertSongSession(session);
-      }
+      const finalParts=await runBassAnalysisParts(pending,key,activeAudioFile,session);
       const result=await applySegmentedRunPodResults(pending,finalParts,session);assertSongSession(session);
       clearPendingRunPodJob();
 
@@ -21450,7 +21491,7 @@ window.BassBatch = (() => {
       const input=await off.startRendering();
       assertSongSession(session);if(cancelled())throw Error('Preparation cancelled.');
       clearTimeout(workerIdleTimer);
-      const worker=practiceWorker||=new Worker('./fretflow-source/practice-stems.js?v=rc420');
+      const worker=practiceWorker||=new Worker('./fretflow-source/practice-stems.js?v=rc430');
       const samples=[input.getChannelData(0).slice(),input.getChannelData(1).slice()];
       const channels=await new Promise((resolve,reject)=>{
         activeWork={reject};
@@ -21804,6 +21845,9 @@ window.BassBatch = (() => {
 
       if(!window.BassPiano.unfinished(true)){warmViewSounds();await window.BassBacking.prepareForSong();return;}
 
+      // Cloud mutes use their own job IDs and decoder. Device separation shares
+      // the analysis worker and must wait until melody has finished.
+      if(offlineAnalysisReady&&storedRunPodKey())void window.BassBacking.prepareForSong({cloudOnly:true});
       await window.BassPiano.analyse({automatic:true});
       if(session!==songSession)return;
       warmViewSounds();
@@ -21881,6 +21925,13 @@ window.BassBatch = (() => {
     practiceActive:()=>window.BassRehearsal?.isPlaying?.(),
     progress:()=>window.BassPracticeControls?.update(),
     update:()=>{updateAudioParams();refreshBassPracticeToggle();window.BassFretFlow?.draw();},
+    cloudEnabled:()=>newSongMuteSession===songSession&&navigator.onLine!==false&&!!storedRunPodKey(),
+    extractCloud:async(a,b,id,stop,automatic)=>{
+      const source=buffer,key=storedRunPodKey()||await getRunPodKey();
+      if(stop())throw Error('Preparation cancelled.');
+      if(!key)throw Error('Connect RunPod to prepare song mutes.');
+      return cloudLibraryPart(source,a,b,id,key,stop,automatic);
+    },
     extract:(a,b,p,c)=>separatePracticeStem(a,b,p,c,'rehearsal')
   });
   window.BassFretFlow.init({get:()=>({...studySong(),strings:practiceVisualMode==='bass'?bassViewStringCount:fretFlowStringCount,time:displayTime()})});

@@ -24,11 +24,11 @@ vm.runInContext(fn('restoreCachedSectionChoices'),c);
 c.restoreCachedSectionChoices({ranges:{Verse:{start:1,end:4},Chorus:{},Fake:{start:0,end:10}},repeatRanges:{Verse:{start:2,end:3},Chorus:{start:-1,end:10}},selected:['Verse','Fake'],selectedSection:'Verse'});
 assert.equal(c.sections.Verse.start,1);assert.equal(Object.keys(c.sections.Chorus).length,0);assert(!c.sections.Fake);assert.equal(c.repeatRangeOverrides.get('Verse').start,2);assert(!c.repeatRangeOverrides.has('Chorus'));assert.equal(c.selectedSections.size,1);
 console.log('PASS: section/text/ordered-note search, enharmonic and octave matching; legacy job migration, multi-song job recovery, exact audio identity and scoped completion; edited/cleared ranges and selections restored safely.');
-// A queued job must keep its selected mode when the dropdown changes.
+// New songs use accuracy. Existing queued jobs retain their original mode.
 Object.assign(c,{$:()=>({value:'fast'}),buildAnalysisPartPlan:()=>[]});
 vm.runInContext(fn('makePendingPartGroup'),c);
-const pending=c.makePendingPartGroup({name:'audio.wav'},'sig');assert.equal(pending.quality,'fast');
-c.$=()=>({value:'accuracy'});assert.equal(pending.quality,'fast');assert.equal(c.makePendingPartGroup({name:'audio.wav'},'sig').quality,'accuracy');
+const pending=c.makePendingPartGroup({name:'audio.wav'},'sig');assert.equal(pending.quality,'accuracy');
+c.$=()=>({value:'accuracy'});assert.equal(pending.quality,'accuracy');assert.equal(c.makePendingPartGroup({name:'audio.wav'},'sig').quality,'accuracy');
 Object.assign(c,{RUNPOD_ENDPOINT:"test",songSession:1,assertSongSession:()=>{},cacheAudioForRecovery:async()=>{},aiStatus:()=>{},prepareAnalysisPartUpload:async()=>({file:{name:'part.mp3'},bitrate:192}),fileToBase64:async()=>'',savePendingRunPodJob:()=>{},runPodFetch:async(url,key,o)=>{c.sentQuality=JSON.parse(o.body).input.quality;return {id:'job',status:'IN_QUEUE'};}});
 vm.runInContext(fn('submitPendingAnalysisParts'),c);
-(async()=>{for(const [quality,expected] of [['fast','fast'],[undefined,'accuracy'],['bad','accuracy']]){await c.submitPendingAnalysisParts({quality,parts:[{label:'P1'}]},'test',{},1);assert.equal(c.sentQuality,expected);}console.log('PASS: Quick/Detailed mode snapshots and legacy-job request compatibility.');})().catch(e=>{console.error(e);process.exitCode=1;});
+(async()=>{for(const [quality,expected] of [['fast','fast'],[undefined,'accuracy'],['bad','accuracy']]){await c.submitPendingAnalysisParts({quality,parts:[{label:'P1'}]},'test',{},1);assert.equal(c.sentQuality,expected);}console.log('PASS: new-song accuracy and legacy-job request compatibility.');})().catch(e=>{console.error(e);process.exitCode=1;});

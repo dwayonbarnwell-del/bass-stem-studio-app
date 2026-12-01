@@ -1,22 +1,39 @@
 /* Shared transforms for local analysis. Rehearsal separation runs in a dedicated worker. */
 (()=>{
   'use strict';
-  function fftInPlace(re,im){
-    const n=re.length;
+  const fftPlans=new Map();
+  function fftPlan(n){
+    if(fftPlans.has(n))return fftPlans.get(n);
+    const swaps=[],cos=new Float64Array(n),sin=new Float64Array(n);
     for(let i=1,j=0;i<n;i++){
       let bit=n>>1;
       for(;j&bit;bit>>=1)j^=bit;
       j^=bit;
-      if(i<j){let q=re[i];re[i]=re[j];re[j]=q;q=im[i];im[i]=im[j];im[j]=q}
+      if(i<j)swaps.push(i,j);
     }
-    for(let len=2;len<=n;len<<=1){
-      const ang=-2*Math.PI/len,wr0=Math.cos(ang),wi0=Math.sin(ang);
-      for(let i=0;i<n;i+=len){
-        let wr=1,wi=0;
-        for(let j=0;j<len/2;j++){
-          const u=i+j,v=u+len/2,vr=re[v]*wr-im[v]*wi,vi=re[v]*wi+im[v]*wr;
+    for(let half=1;half<n;half*=2){
+      const angle=-Math.PI/half,wr0=Math.cos(angle),wi0=Math.sin(angle);
+      let wr=1,wi=0;
+      for(let j=0;j<half;j++){
+        cos[half+j]=wr;sin[half+j]=wi;
+        const next=wr*wr0-wi*wi0;wi=wr*wi0+wi*wr0;wr=next;
+      }
+    }
+    const plan={swaps:new Uint32Array(swaps),cos,sin};fftPlans.set(n,plan);
+    return plan;
+  }
+  function fftInPlace(re,im){
+    const n=re.length,{swaps,cos,sin}=fftPlan(n);
+    for(let k=0;k<swaps.length;k+=2){
+      const i=swaps[k],j=swaps[k+1];
+      let q=re[i];re[i]=re[j];re[j]=q;q=im[i];im[i]=im[j];im[j]=q;
+    }
+    for(let half=1;half<n;half*=2){
+      for(let i=0;i<n;i+=half*2){
+        for(let j=0;j<half;j++){
+          const u=i+j,v=u+half,wr=cos[half+j],wi=sin[half+j];
+          const vr=re[v]*wr-im[v]*wi,vi=re[v]*wi+im[v]*wr;
           re[v]=re[u]-vr;im[v]=im[u]-vi;re[u]+=vr;im[u]+=vi;
-          const nw=wr*wr0-wi*wi0;wi=wr*wi0+wi*wr0;wr=nw;
         }
       }
     }
@@ -89,6 +106,12 @@
     const mixes=stem==='mixer'?[[1],[0],[2],[3]]:stem==='rehearsal'?[[0,2],[1],[3]]:stem==='practice'?[[0,2,3],[1]]:[[stem]],channelsOut=mixes.length*2;
     const output=Array.from({length:channelsOut},()=>new Float32Array(n)),weight=new Float32Array(n),starts=[];
     for(let s=0;s<n;s+=step)starts.push(s);
+    const envelope=new Uint8Array(AI_CHUNK);
+    for(let t=0;t<AI_FRAMES;t++){
+      const offset=t*AI_HOP-AI_NFFT/2;
+      for(let p=Math.max(0,offset);p<Math.min(AI_CHUNK,offset+AI_NFFT);p++)envelope[p]++;
+    }
+    const audio=new Float32Array(AI_CHUNK),re=new Float32Array(AI_NFFT),im=new Float32Array(AI_NFFT);
     for(let ci=0;ci<starts.length;ci++){
       self.postMessage({progress:Math.round(ci/starts.length*100)});
       const s=starts[ci];
@@ -97,11 +120,12 @@
       try{result=await aiSession.run({[aiSession.inputNames[0]]:tensor});
         const data=result[aiSession.outputNames[0]].data;
         for(let c=0;c<channelsOut;c++){
-          const audio=new Float32Array(AI_CHUNK),envelope=new Float32Array(AI_CHUNK),re=new Float32Array(AI_NFFT),im=new Float32Array(AI_NFFT);
+          audio.fill(0);
           for(let t=0;t<AI_FRAMES;t++){
             for(let k=0;k<AI_BINS;k++){re[k]=0;im[k]=0;for(const part of mixes[Math.floor(c/2)]){const j=(((part*2+c%2)*AI_BINS+k)*AI_FRAMES+t)*2;re[k]+=data[j]*Math.sqrt(AI_NFFT);im[k]+=data[j+1]*Math.sqrt(AI_NFFT);}}
             for(let k=AI_BINS;k<AI_NFFT;k++){re[k]=re[AI_NFFT-k];im[k]=-im[AI_NFFT-k];}ifftInPlace(re,im);
-            for(let j=0;j<AI_NFFT;j++){const p=t*AI_HOP+j-AI_NFFT/2;if(p>=0&&p<AI_CHUNK){audio[p]+=re[j];envelope[p]++;}}
+            const offset=t*AI_HOP-AI_NFFT/2;
+            for(let p=Math.max(0,offset);p<Math.min(AI_CHUNK,offset+AI_NFFT);p++)audio[p]+=re[p-offset];
           }
           for(let j=0;j<AI_CHUNK&&s+j<n;j++){
             let w=1;if(ci>0&&j<fade)w=j/fade;if(ci<starts.length-1&&j>=AI_CHUNK-fade)w=Math.min(w,(AI_CHUNK-1-j)/fade);

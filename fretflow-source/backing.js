@@ -54,7 +54,31 @@ window.BassBacking=(()=>{
    if(mine!==token)throw Error('Cancelled');
   }finally{for(const url of old)URL.revokeObjectURL(url);}
  }
- async function prepare(target){
+ function matchesPart(value,frames){
+  return value?.frames===frames&&value.parts?.length===3&&value.parts.every(p=>p?.size===frames*4);
+ }
+ async function cachedSongPart(key,from,count,rate,cloud,total){
+  if(!key)return null;
+  const read=id=>cloud?api.readCache(key+id):api.readCache(key+id).catch(()=>null);
+  const own=await read((cloud?':gpu-part:':':part:')+from);
+  if(matchesPart(own,count))return own.parts;
+  if(cloud){
+   const start=Math.floor(from/20)*20,device=await read(':part:'+start);
+   if(matchesPart(device,Math.min(20*rate,total-start*rate))){
+    const offset=(from-start)*rate*4;
+    return device.parts.map(p=>p.slice(offset,offset+count*4));
+   }
+  }else{
+   const firstCount=Math.min(10*rate,count),first=await read(':gpu-part:'+from);
+   if(matchesPart(first,firstCount)){
+    if(firstCount===count)return first.parts;
+    const second=await read(':gpu-part:'+(from+10));
+    if(matchesPart(second,count-firstCount))return first.parts.map((p,i)=>new Blob([p,second.parts[i]]));
+   }
+  }
+  return null;
+ }
+ async function prepare(target,cloud=!!api.cloudEnabled?.()){
   const s=api.get();if(!s.loaded||s.busy)throw Error('Wait for the current song to finish loading or analysing.');
   if(target)api.pause();
   const mine=++token;busy=true;session=s.session;enabled=false;stop();route();message='Checking saved mute controls…';changed();
@@ -71,30 +95,41 @@ window.BassBacking=(()=>{
    await waitForIdle();if(cancelled())return;
    const key=await api.cacheKey().catch(()=>'');
    if(cancelled())return;
-   const cached=(!availableBlobs&&key)?await api.readCache(key).catch(()=>null):null;
+   let cached=null;
+   if(!availableBlobs&&key){
+    const read=api.readCache(key);
+    cached=cloud?await read:await read.catch(()=>null);
+   }
    if(cancelled())return;
    let blobs=availableBlobs;
    if(!blobs&&Math.abs((cached?.duration??Infinity)-s.duration)<=.1&&cached.blobs?.length===3&&(await Promise.all(cached.blobs.map(b=>validWav(b,s.duration).catch(()=>false)))).every(Boolean)){
     blobs=cached.blobs;needsFileSave=true;
    }
    if(!blobs){
-    const parts=[[],[],[]],rate=44100;let frames=0;
-    for(let from=0;from<s.duration;from+=20){
+    const step=cloud?10:20,rate=44100,total=Math.round(s.duration*rate);
+    if(cloud&&!key)throw Error('Secure storage is required for cloud mute processing.');
+    const parts=[[],[],[]];let frames=0;
+    for(let from=0;from*rate<total;from+=step){
      await waitForIdle();if(cancelled())return;
-     const to=Math.min(s.duration,from+20),count=Math.round((to-from)*rate);
-     const partId=key&&key+':part:'+from;
-     const stored=partId?await api.readCache(partId).catch(()=>null):null;
+     const count=Math.min(step*rate,total-from*rate),to=Math.min(s.duration,from+step);
+     const partId=key&&key+(cloud?':gpu-part:':':part:')+from;
+     let pcm=await cachedSongPart(key,from,count,rate,cloud,total);
      if(cancelled())return;
-     let pcm=stored?.frames===count&&stored.parts?.length===3&&stored.parts.every(p=>p?.size===count*4)?stored.parts:null;
      if(!pcm){
       const audioStart=Math.max(0,from-.4),audioEnd=Math.min(s.duration,to+.4);
-      const audio=await api.extract(audioStart,audioEnd,p=>{const label='Preparing mute controls '+Math.min(99,Math.round((from+(to-from)*p/100)/s.duration*100))+'%';if(label!==message){message=label;if(api.progress)api.progress();else changed();}},cancelled);
+      const progress=p=>{const label=(cloud?'Preparing mute controls · RunPod ':'Preparing mute controls ')+Math.min(99,Math.round((from+(to-from)*p/100)/s.duration*100))+'%';if(label!==message){message=label;if(api.progress)api.progress();else changed();}};
+      progress(0);
+      const audio=cloud?await api.extractCloud(audioStart,audioEnd,partId+':job',cancelled,!target)
+        :await api.extract(audioStart,audioEnd,progress,cancelled);
       if(cancelled())return;
       if(audio.numberOfChannels!==6||audio.sampleRate!==rate)throw Error('Instrumental output is incomplete.');
       await waitForIdle();if(cancelled())return;
       const first=Math.round((from-audioStart)*rate);
       pcm=parts.map((_,i)=>new Blob([pcmPart(audio,i*2,first,first+count)]));
-      if(partId&&api.writePart)await api.writePart(partId,count,pcm).catch(()=>{});
+      if(partId&&api.writePart){
+       try{await api.writePart(partId,count,pcm);if(cloud)await api.removePart(partId+':job');}
+       catch{/* Retain a paid job ID until its audio has been stored. */}
+      }
       if(cancelled())return;
      }
      pcm.forEach((part,i)=>parts[i].push(part));frames+=count;
@@ -104,20 +139,34 @@ window.BassBacking=(()=>{
     if(key){
      try{
       await api.writeCache(key,s.duration,blobs);
-      if(api.removePart)for(let from=0;from<s.duration;from+=20)await api.removePart(key+':part:'+from).catch(()=>{});
+      if(api.removePart)for(let from=0;from*rate<total;from+=step){
+       const id=key+(cloud?':gpu-part:':':part:')+from;
+       await api.removePart(id).catch(()=>{});
+       if(cloud)await api.removePart(id+':job').catch(()=>{});
+      }
      }catch{}
     }
     if(cancelled())return;
    }
    availableBlobs=blobs;
    if(!saved||saved.version!==2){
-    const encoded=[];
-    for(const blob of blobs){
-     const pieces=[],chunk=3*1024*1024;
-     for(let i=0;i<blob.size;i+=chunk){await waitForIdle();if(cancelled())return;pieces.push(await api.encode(blob.slice(i,i+chunk)));if(cancelled())return;}
-     encoded.push(pieces.join(''));
+    let packed;
+    if(typeof Worker==='function'&&preferredFormat()!=='audio/wav'){
+     message='Saving mute tracks…';changed();
+     try{packed=await packLibraryTracks(blobs,Math.round(s.duration*44100),s.duration,cancelled,waitForIdle);}
+     catch(error){if(cancelled())return;console.warn('Using WAV for this save:',error.message);}
     }
-    saved={version:2,duration:s.duration,mime:'audio/wav',accompanimentBase64:encoded[0],bassBase64:encoded[1],vocalsBase64:encoded[2]};
+    if(cancelled())return;
+    if(!packed){
+     const encoded=[];
+     for(const blob of blobs){
+      const pieces=[],chunk=3*1024*1024;
+      for(let i=0;i<blob.size;i+=chunk){await waitForIdle();if(cancelled())return;pieces.push(await api.encode(blob.slice(i,i+chunk)));if(cancelled())return;}
+      encoded.push(pieces.join(''));
+     }
+     packed={version:2,duration:s.duration,mime:'audio/wav',accompanimentBase64:encoded[0],bassBase64:encoded[1],vocalsBase64:encoded[2]};
+    }
+    saved=packed;
    }
    if(needsFileSave){needsFileSave=false;api.save();}
    message='Loading mute audio…';changed();
@@ -126,15 +175,15 @@ window.BassBacking=(()=>{
    ready=true;enabled=!!target;vocalsMuted=target==='vocals';if(target)api.setMuted(target==='bass'||s.bassMuted);
    message='Mute controls ready.';route();
    void api.bassStemReady?.(blobs[1],s.session);
-   void compactWhenIdle(blobs,mine);
   }catch(e){if(mine===token){ready=false;enabled=false;vocalsMuted=false;api.setMuted(false);route();message=availableBlobs?'Mute audio could not load. Tap Vocals to retry.':e.message||'Could not prepare mute controls.';}}
   finally{if(mine===token){busy=false;changed();}}
  }
- async function prepareForSong(){
-  const s=api.get();
+ async function prepareForSong({cloudOnly=false}={}){
+  const s=api.get(),cloud=!!api.cloudEnabled?.();
+  if(cloudOnly&&!cloud)return;
   if(!s.loaded||s.busy||busy||enabled||saved?.version===2||attemptedSession===s.session)return;
   attemptedSession=s.session;
-  await prepare(null);
+  await prepare(null,cloud);
  }
  async function toggle(target='bass'){try{
   if(busy)return;
@@ -194,13 +243,14 @@ window.BassBacking=(()=>{
   while(mine===token&&playbackActive())await new Promise(resolve=>setTimeout(resolve,250));
   if(mine===token)await compact(blobs);
  }
- async function packLibraryTracks(blobs,frames,duration,cancelled){
+ async function packLibraryTracks(blobs,frames,duration,cancelled,waitForIdle){
   const format=preferredFormat(),keys=['accompanimentBase64','bassBase64','vocalsBase64'];
   const compress=['audio/flac','audio/mpeg'].includes(format);
   const worker=compress?new Worker('./fretflow-source/stem-encoder.js?v=rc329'):null;
   const result={version:2,duration,frames,mime:compress?format:'audio/wav'};
   try{
    for(const [i,input] of blobs.entries()){
+    if(waitForIdle)await waitForIdle();
     if(cancelled())throw Error('Check stopped.');
     let blob=input;
     if(worker){
@@ -210,6 +260,7 @@ window.BassBacking=(()=>{
       worker.postMessage({blob,format});
      });
      if(packed.frames!==frames)throw Error('Mute track length changed.');
+     if(cancelled())throw Error('Check stopped.');
      await unpack(packed.blob,frames,format,input);blob=packed.blob;
     }
     result[keys[i]]=await api.encode(blob);
