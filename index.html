@@ -12233,17 +12233,28 @@ window.BassAwake=(()=>{
 })();
 </script><script id="rc172-dsp">window.BassPracticeDSP=(()=>{
  const pc=n=>((n%12)+12)%12,names=['C','C#','D','Eb','E','F','F#','G','Ab','A','Bb','B'];
- function pitch(input,sampleRate,minHz=35){
+ function pitch(input,sampleRate,minHz=35,secondary){
+  if(secondary)secondary.pitch=null;
   const stride=Math.max(1,Math.floor(sampleRate/11025)),sr=sampleRate/stride,n=Math.floor(input.length/stride),x=new Float32Array(n);let mean=0,power=0,peak=0;
   for(let i=0;i<n;i++){x[i]=input[i*stride];mean+=x[i];peak=Math.max(peak,Math.abs(x[i]));}mean/=n;
   for(let i=0;i<n;i++){x[i]-=mean;power+=x[i]*x[i];}if(Math.sqrt(power/n)<.004||peak>.99)return null;
   const min=Math.floor(sr/1100),max=Math.min(Math.ceil(sr/minHz),Math.floor(n/2)),size=n-max,d=new Float64Array(max+1);let sum=0;d[0]=1;
   for(let lag=1;lag<=max;lag++){let value=0;for(let i=0;i<size;i++){const v=x[i]-x[i+lag];value+=v*v;}sum+=value;d[lag]=sum?value*lag/sum:1;}
-  let tau=0;for(let lag=min;lag<max;lag++)if(d[lag]<.12){while(lag+1<=max&&d[lag+1]<d[lag])lag++;tau=lag;break;}
-  if(!tau||d[tau]>.15)return null;
-  const a=d[tau-1],b=d[tau],c=d[Math.min(max,tau+1)],den=a-2*b+c,delta=den?(a-c)/(2*den):0;
-  const hz=sr/(tau+Math.max(-.5,Math.min(.5,delta))),m=69+12*Math.log2(hz/440),midi=Math.round(m);
-  return {hz,midi,cents:100*(m-midi),confidence:1-b,note:names[pc(midi)]+(Math.floor(midi/12)-1)};
+  function measured(threshold){
+   let tau=0;
+   for(let lag=min;lag<max;lag++)if(d[lag]<threshold){
+    while(lag+1<=max&&d[lag+1]<d[lag])lag++;
+    tau=lag;break;
+   }
+   if(!tau)return null;
+   const a=d[tau-1],b=d[tau],c=d[Math.min(max,tau+1)],den=a-2*b+c,delta=den?(a-c)/(2*den):0;
+   const hz=sr/(tau+Math.max(-.5,Math.min(.5,delta))),m=69+12*Math.log2(hz/440),midi=Math.round(m);
+   return {hz,midi,cents:100*(m-midi),confidence:1-b,note:names[pc(midi)]+(Math.floor(midi/12)-1)};
+  }
+  // Both readings share the same pitch evidence. Only a separated bass track
+  // asks for the weaker reading, which must later pass a distinct pluck check.
+  if(secondary)secondary.pitch=measured(.27);
+  return measured(.12);
  }
  function snapRange(start,end,beats,duration,maxLength=30){
   if(!Number.isFinite(start+end+duration)||start<0||end<=start||duration<=0)throw Error('Choose a valid start and end first.');
@@ -15978,7 +15989,7 @@ window.BassBatch = (() => {
 </dialog>
 
 <dialog id="pianoEditor" aria-labelledby="pianoEditTitle"><h2 id="pianoEditTitle">Correct melody note</h2><label>Note<select id="pianoPitch"></select></label><label>Start (seconds)<input id="pianoStart" type="number" min="0" step="0.01"></label><label>End (seconds)<input id="pianoEnd" type="number" min="0" step="0.01"></label><p id="pianoEditError" role="alert"></p><div class="piano-edit-actions"><button id="pianoSaveNote" type="button">Save note</button> <button id="pianoDelete" type="button">Delete note</button> <button id="pianoUndo" type="button" disabled>Undo last change</button> <button id="pianoCloseNote" type="button">Close</button></div></dialog>
-<script src="./chord-source/recovery.js?v=rc432"></script>
+<script src="./chord-source/recovery.js?v=rc433"></script>
 <script src="./ear-source/bass-register-rc292.js?v=rc365"></script>
 <script src="./ear-source/fingered-bass-rc346.js?v=rc366"></script>
 <script src="./ear-source/practice-audio-rc292.js?v=rc369"></script>
@@ -16037,7 +16048,7 @@ window.BassBatch = (() => {
 <script>
 (() => {
   'use strict';
-  const APP_VERSION='RC432';
+  const APP_VERSION='RC433';
   // Compatibility for previously saved loop projects; loop sharing has been removed.
   function validLegacySharedLoop(project){
     const r=project?.sharedLoop;
@@ -21804,6 +21815,104 @@ window.BassBatch = (() => {
     return result;
   }
 
+  // Check for a rise at the proposed pitch and its harmonics. A kick or a
+  // sustained overtone can otherwise look like a new bass note.
+  function bassPluckStart(audio,note,kernels){
+    const rate=audio.sampleRate,step=Math.max(1,Math.round(.005*rate));
+    const stride=Math.max(1,Math.floor(rate/4000)),windowSize=Math.round(rate*.052/stride);
+    const first=Math.max(0,Math.round((note.start-.12)*rate/step));
+    const last=Math.max(first+1,Math.round((Math.min(note.start+.15,note.end+.02))*rate/step));
+    const left=audio.getChannelData(0),right=audio.numberOfChannels>1?audio.getChannelData(1):left;
+    const hz=440*2**((note.midi-69)/12),weights=[1,.7,.35,.15];
+    let bands=kernels.get(note.midi);
+    if(!bands){
+      const taper=Float64Array.from({length:windowSize},(_,i)=>.5-.5*Math.cos(2*Math.PI*i/(windowSize-1)));
+      bands=[1,2,3,4,.5].map(h=>{
+        const angle=2*Math.PI*hz*h*stride/rate;
+        return {cos:Float64Array.from(taper,(w,i)=>w*Math.cos(i*angle)),sin:Float64Array.from(taper,(w,i)=>w*Math.sin(i*angle))};
+      });
+      kernels.set(note.midi,bands);
+    }
+    const energy=[],samples=new Float64Array(windowSize);
+    let sub=0,fundamental=0;
+    const at=time=>Math.max(first,Math.min(last,Math.round(time*rate/step)));
+    const middle=at(Math.min(note.start+.055,(note.start+note.end)/2));
+    for(let block=first;block<=last;block++){
+      let position=block*step-Math.floor(windowSize/2)*stride;
+      for(let i=0;i<windowSize;i++,position+=stride)samples[i]=((left[position]||0)+(right[position]||0))/2;
+      let strength=0;
+      for(let j=0;j<bands.length;j++){
+        if(j===4&&block!==middle)continue;
+        const {cos,sin}=bands[j];let re=0,im=0;
+        for(let i=0;i<windowSize;i++){re+=samples[i]*cos[i];im+=samples[i]*sin[i];}
+        const power=re*re+im*im;
+        if(j<4)strength+=weights[j]*power;
+        if(block===middle&&j===0)fundamental=Math.sqrt(power);
+        if(j===4)sub=Math.sqrt(power);
+      }
+      energy.push(Math.sqrt(strength));
+    }
+    if(sub>1.4*(fundamental+.005))return null;
+    function percentile(from,to,part){
+      const sorted=energy.slice(at(from)-first,at(to)-first+1).sort((a,b)=>a-b);
+      return sorted[Math.floor((sorted.length-1)*part)];
+    }
+    const floor=percentile(note.start-.12,note.start-.07,.25);
+    const peak=percentile(note.start+.01,Math.min(note.start+.15,note.end+.02),.8);
+    if(peak+.003<1.55*(floor+.003))return null;
+    let score=.50,start=null;
+    for(let bin=at(note.start-.10);bin<=at(Math.min(note.start+.08,note.end-.01));bin++){
+      const before=energy[Math.max(0,bin-first-5)],after=energy[Math.min(energy.length-1,bin-first+5)];
+      const rise=(after-before)/(after+floor+.005);
+      if(rise>score){score=rise;start=bin*step/rate;}
+    }
+    return start;
+  }
+
+  async function fillBassGaps(notes,candidates,audio,eligible,filter,recordingSource){
+    const aligned=[],kernels=new Map();
+    for(let i=0;i<notes.length;i++){
+      if(i%24===0){await new Promise(resolve=>setTimeout(resolve,0));if(!eligible())return notes;}
+      const note=notes[i],prev=aligned[i-1];
+      const start=note.manual?null:bassPluckStart(audio,note,kernels);
+      if(start!==null&&Math.abs(start-note.start)<=.085&&start<note.end-.05&&(!prev||start>=prev.end)){
+        aligned.push({...note,start});
+      }else aligned.push(note);
+    }
+    const result=[];let index=0,nearbyStart=0;
+    function hasBassPhrase(note){
+      // An isolated pitched kick or guitar pluck is poor evidence for a missing
+      // bass note. Look for an established bass line on either side of the gap.
+      while(nearbyStart<aligned.length&&aligned[nearbyStart].start<note.start-2.5)nearbyStart++;
+      let nearbyPitch=null,secondPitch=false,closeRegister=false,phraseRegister=false,count=0,coverage=0;
+      for(let j=nearbyStart;j<aligned.length&&aligned[j].start<=note.start+2.5;j++){
+        const anchor=aligned[j],distance=Math.abs(anchor.start-note.start),interval=Math.abs(anchor.midi-note.midi);
+        count++;coverage+=Math.min(.5,anchor.end-anchor.start);
+        if(interval<=9)phraseRegister=true;
+        if(distance<=1.3){
+          if(nearbyPitch!==null&&anchor.midi!==nearbyPitch)secondPitch=true;
+          nearbyPitch=anchor.midi;
+          if(distance<=.8&&interval<=(note.midi>=52?7:12))closeRegister=true;
+        }
+      }
+      return (secondPitch&&closeRegister)||(count>=4&&coverage>.55&&phraseRegister);
+    }
+    for(let i=0;i<candidates.length;i++){
+      if(i%24===0){await new Promise(resolve=>setTimeout(resolve,0));if(!eligible())return notes;}
+      const candidate=candidates[i];
+      while(index<aligned.length&&aligned[index].end<=candidate.start)result.push(aligned[index++]);
+      if(candidate.end-candidate.start<.075||candidate.start>=audio.duration)continue;
+      const end=Math.min(audio.duration,candidate.end);
+      const overlaps=aligned[index]&&aligned[index].start<end&&aligned[index].end>candidate.start;
+      if(overlaps||!hasBassPhrase(candidate)||!filter(candidate))continue;
+      const start=bassPluckStart(audio,candidate,kernels),previous=result[result.length-1];
+      if(start===null||start>end-.05||previous&&start<previous.end||aligned[index]&&end>aligned[index].start)continue;
+      result.push({...candidate,start,end,source:recordingSource});
+    }
+    for(;index<aligned.length;index++)result.push(aligned[index]);
+    return result;
+  }
+
   async function estimateMissingBass(source,session,eligible=()=>session===songSession&&!aiBusy&&!offlineAnalysisReady,filter=()=>true,recordingSource='estimated-bass-stem'){
     if(localBassSession===session&&recordingSource==='estimated-bass-stem')return;
     localBassSession=session;
@@ -21811,6 +21920,7 @@ window.BassBatch = (() => {
     const channels=Array.from({length:source.numberOfChannels},(_,i)=>source.getChannelData(i));
     const hop=Math.round(sr*.02),frame=new Float32Array(Math.round(sr*.09));
     const tracker=window.BassPianoAudio.tracker(23,59,{minDuration:.06}),alpha=1-Math.exp(-2*Math.PI*210/rate);
+    const secondary=recordingSource==='estimated-bass-stem'?{tracker:window.BassPianoAudio.tracker(23,64,{minDuration:.075,confidence:.70})}:null;
     let low=0,filtered=0,offset=0;
     for(let offsetTime=0;offsetTime<source.duration;offsetTime+=hop/sr){
       if(!eligible()){if(localBassSession===session)localBassSession=-1;return;}
@@ -21823,7 +21933,8 @@ window.BassBatch = (() => {
         }
         frame[j]=filtered;
       }
-      tracker.push(window.BassPracticeDSP.pitch(frame,sr,29),offsetTime,hop/sr);
+      tracker.push(window.BassPracticeDSP.pitch(frame,sr,29,secondary),offsetTime,hop/sr);
+      if(secondary)secondary.tracker.push(secondary.pitch,offsetTime,hop/sr);
       if(Math.round(offsetTime*sr/hop)%32===0)await new Promise(resolve=>setTimeout(resolve,0));
     }
     let found=[];
@@ -21843,6 +21954,8 @@ window.BassBatch = (() => {
     if(!eligible())return;
     if(recordingSource==='estimated-bass-stem'){
       found=await refineBassAttacks(found,source,eligible);
+      if(!eligible())return;
+      found=await fillBassGaps(found,secondary.tracker.finish(),source,eligible,filter,recordingSource);
       if(!eligible())return;
     }
     if(recordingSource==='estimated-bass'&&localBassSession===session)localBassSession=-1;

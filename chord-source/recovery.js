@@ -34,7 +34,7 @@ function fft(real,imag,bitReversed){
   }
  }
 }
-function extractChroma(samples,lowChroma){
+function extractChroma(samples,lowChroma,fullChroma){
  const size=samples.length,short=size===SHORT_FFT;
  const {bitReversed,windowValues}=short?shortPlan:longPlan;
  const real=new Float64Array(size),imag=new Float64Array(size),chroma=new Float64Array(12);
@@ -58,6 +58,14 @@ function extractChroma(samples,lowChroma){
   if(Math.abs(midiFloat-midi)>.34||midi<(short?28:36)||midi>90)continue;
   peakRows.push({frequency,midi,weight:Math.sqrt(short?power:power/strongest)});
  }
+ // A single bass note and its overtones can outline a major chord. Apply
+ // the bass reduction only when a separate pitch is present in the frame.
+ const bass=short?null:peakRows.find(peak=>peak.midi<55&&peak.weight>.22);
+ const independentVoices=!short&&(!bass||peakRows.some(peak=>{
+  if(peak.midi<48||peak.weight<.04)return false;
+  const ratio=peak.frequency/bass.frequency,harmonic=Math.max(1,Math.round(ratio));
+  return Math.abs(12*Math.log2(ratio/harmonic))>.38;
+ }));
  for(const row of peakRows){
   if(short&&(row.midi<48||row.midi>85))continue;
   let overtone=0;
@@ -67,7 +75,10 @@ function extractChroma(samples,lowChroma){
    if(n>=2&&n<=9&&Math.abs(12*Math.log2(ratio/n))<.3)overtone=Math.max(overtone,lower.weight/n);
   }
   const pitch=(row.midi%12+12)%12,weight=Math.max(0,row.weight-overtone*.95);
-  chroma[pitch]+=weight;
+  // Give chord voicings more weight than a moving bass line. Keep the full
+  // low-register evidence for callers that specifically ask for a bass root.
+  chroma[pitch]+=weight*(independentVoices&&row.midi<55?.25:1);
+  if(fullChroma)fullChroma[pitch]+=weight;
   if(lowChroma&&row.midi<=59)lowChroma[pitch]+=weight;
  }
  return chroma;
@@ -117,11 +128,12 @@ function intervalsFromVotes(votes){
 }
 // Inspect the attack of a possible passing chord only near a change between
 // two established chords. Moving bass notes alone should not create a change.
+const shortTemplates=[...templates,...NAMES.map((_,rootPc)=>({rootPc,quality:'dim',pitches:[rootPc,(rootPc+3)%12,(rootPc+6)%12]}))];
 function shortTriad(chroma){
  const total=chroma.reduce((sum,n)=>sum+n,0);
  if(total<.002)return null;
  let best=null,first=0,second=0;
- for(const triad of templates){
+ for(const triad of shortTemplates){
   const [a,b,c]=triad.pitches;
   const sum=chroma[a]+chroma[b]+chroma[c];
   if(sum>first){second=first;first=sum;best=triad;}
@@ -158,6 +170,73 @@ function passingAtBoundary(left,right,frameAt,duration){
   }
  }
  return null;
+}
+// Prefer the voicing heard at the attack over the wider, averaged chord.
+function mergeHarmonicAttacks(ranges,attacks){
+ const result=[];
+ function append(chord,start,end){
+  if(end<=start)return;
+  const previous=result[result.length-1];
+  if(previous&&previous.end===start&&previous.rootPc===chord.rootPc&&previous.quality===chord.quality){
+   previous.end=end;
+   if(chord.shortChange)previous.shortChange=true;
+  }else result.push({...chord,start,end});
+ }
+ let index=0,cursor=0;
+ for(const attack of attacks){
+  while(index<ranges.length&&ranges[index].start<attack.start){
+   const chord=ranges[index];
+   append(chord,Math.max(cursor,chord.start),Math.min(chord.end,attack.start));
+   if(chord.end>attack.start)break;
+   index++;
+  }
+  append(attack,attack.start,attack.end);
+  cursor=attack.end;
+  while(index<ranges.length&&ranges[index].end<=cursor)index++;
+ }
+ for(;index<ranges.length;index++)append(ranges[index],Math.max(cursor,ranges[index].start),ranges[index].end);
+ for(const chord of result){
+  if(chord.end-chord.start>9*SHORT_STEP)delete chord.shortChange;
+ }
+ return result;
+}
+async function harmonicAttacks(readFrame,duration,stillCurrent,progress){
+ const frames=Math.floor(duration/SHORT_STEP),frame=new Float32Array(SHORT_FFT);
+ const history=[new Float64Array(12),new Float64Array(12)],attacks=[];
+ let candidate=null,start=0,freshAttack=false,uncertainFrames=0;
+ for(let i=0;i<=frames;i++){
+  if(i%64===0){
+   progress(65+Math.floor(34*i/frames));
+   await new Promise(resolve=>setTimeout(resolve,0));
+   if(!stillCurrent())throw Error('Song changed. No chords were added.');
+  }
+  readFrame(frame,(i+.5)*SHORT_STEP);
+  const energy=extractChroma(frame);
+  let chord=i===frames?null:shortTriad(energy);
+  // A ringing chord may briefly lose its cleanest pitch as another instrument enters.
+  if(!chord&&i<frames&&candidate&&uncertainFrames<2){
+   const total=energy.reduce((sum,value)=>sum+value,0);
+   const inside=candidate.pitches.reduce((sum,pc)=>sum+energy[pc],0);
+   if(total>.01&&inside>.58*total&&candidate.pitches.every(pc=>energy[pc]>.033*total)){
+    chord=candidate;uncertainFrames++;
+   }else uncertainFrames=0;
+  }else uncertainFrames=0;
+  history.push(energy);
+  if(history.length>5)history.shift();
+  if(chord!==candidate){
+   if(candidate&&freshAttack&&i-start>=3){
+    attacks.push({start:start*SHORT_STEP,end:i*SHORT_STEP,rootPc:candidate.rootPc,quality:candidate.quality,
+     shortChange:true,score:.76});
+   }
+   candidate=chord;start=i;freshAttack=false;
+  }
+  if(candidate&&i===start+2){
+   const rising=candidate.pitches.filter(pc=>Math.max(history[2][pc],history[3][pc],history[4][pc])>
+      4*Math.max(history[0][pc],history[1][pc])+.1);
+   freshAttack=rising.length>=2;
+  }
+ }
+ return attacks;
 }
 async function recoverShortChanges(ranges,readFrame,duration,stillCurrent){
  const result=[],frame=new Float32Array(SHORT_FFT);
@@ -202,11 +281,11 @@ function addOnlyMissing(candidateRanges,savedChords,duration){
    if(!pieces.length)break;
   }
   for(const part of pieces){
-   const minimum=candidate.shortChange===true?MIN_SHORT_FRAMES*SHORT_STEP:2*STEP;
+   const minimum=candidate.shortChange===true?3*SHORT_STEP:2*STEP;
    if(part.end-part.start<minimum-.0005)continue;
    const quality=candidate.quality,rootPc=candidate.rootPc;
    added.push({start:Number(part.start.toFixed(3)),end:Number(part.end.toFixed(3)),rootPc,quality,
-     label:NAMES[rootPc]+(quality==='min'?'m':''),confidence:Number(Math.min(.86,Math.max(.71,Number.isFinite(candidate.score)?.66+.6*candidate.score:Number(candidate.confidence)||.71)).toFixed(3)),
+     label:NAMES[rootPc]+(quality==='min'?'m':quality==='dim'?'dim':''),confidence:Number(Math.min(.86,Math.max(.71,Number.isFinite(candidate.score)?.66+.6*candidate.score:Number(candidate.confidence)||.71)).toFixed(3)),
      ...(candidate.shortChange===true?{shortChange:true}:{}),evidenceVersion:'local-chord-v1',uncertain:true,manual:false,bassPc:null,source:SOURCE});
   }
  }
@@ -234,7 +313,7 @@ async function scan(buffer,{progress=()=>{},stillCurrent=()=>true,existing=[],ro
  const sr=buffer.sampleRate,length=buffer.length,channels=[];
  for(let i=0;i<Math.min(2,buffer.numberOfChannels);i++)channels.push(buffer.getChannelData(i));
  if(!channels.length)throw Error('No playable audio was found.');
- const frame=new Float32Array(FFT_SIZE),evidence=[],low=[];
+ const frame=new Float32Array(FFT_SIZE),evidence=[],full=[],low=[];
  const count=Math.ceil(buffer.duration/STEP),ratio=sr/SAMPLE_RATE;
  function readFrame(frame,centre){
   const offset=centre*sr-frame.length*ratio/2;
@@ -250,16 +329,20 @@ async function scan(buffer,{progress=()=>{},stillCurrent=()=>true,existing=[],ro
   if(!stillCurrent())throw Error('Song changed. No chords were added.');
   readFrame(frame,(sample+.5)*STEP);
   const bassChroma=rootWindows.length?new Float64Array(12):undefined;
-  evidence.push(extractChroma(frame,bassChroma));
-  if(bassChroma)low.push(bassChroma);
-  if(sample%24===0){progress(Math.round(sample/count*100));await new Promise(resolve=>setTimeout(resolve,0));}
+  const fullChroma=rootWindows.length?new Float64Array(12):undefined;
+  evidence.push(extractChroma(frame,bassChroma,fullChroma));
+  if(bassChroma){low.push(bassChroma);full.push(fullChroma);}
+  if(sample%24===0){progress(Math.floor(sample/count*65));await new Promise(resolve=>setTimeout(resolve,0));}
  }
  if(!stillCurrent())throw Error('Song changed. No chords were added.');
- const pieces=await recoverShortChanges(intervalsFromVotes(classify(evidence)),readFrame,buffer.duration,stillCurrent);
+
+ const ranges=await recoverShortChanges(intervalsFromVotes(classify(evidence)),readFrame,buffer.duration,stillCurrent);
+ const attacks=await harmonicAttacks(readFrame,buffer.duration,stillCurrent,progress);
+ const pieces=mergeHarmonicAttacks(ranges,attacks);
  if(!stillCurrent())throw Error('Song changed. No chords were added.');
  progress(100);
  const result=addOnlyMissing(pieces,existing,buffer.duration);
- if(rootWindows.length)result.roots=guideRoots(evidence,low,rootWindows);
+ if(rootWindows.length)result.roots=guideRoots(full,low,rootWindows);
  return result;
 }
 let hooks=null,timer=0,running=false,completedSession=null,queuedSession=null;
