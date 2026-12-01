@@ -15989,7 +15989,7 @@ window.BassBatch = (() => {
 </dialog>
 
 <dialog id="pianoEditor" aria-labelledby="pianoEditTitle"><h2 id="pianoEditTitle">Correct melody note</h2><label>Note<select id="pianoPitch"></select></label><label>Start (seconds)<input id="pianoStart" type="number" min="0" step="0.01"></label><label>End (seconds)<input id="pianoEnd" type="number" min="0" step="0.01"></label><p id="pianoEditError" role="alert"></p><div class="piano-edit-actions"><button id="pianoSaveNote" type="button">Save note</button> <button id="pianoDelete" type="button">Delete note</button> <button id="pianoUndo" type="button" disabled>Undo last change</button> <button id="pianoCloseNote" type="button">Close</button></div></dialog>
-<script src="./chord-source/recovery.js?v=rc433"></script>
+<script src="./chord-source/recovery.js?v=rc434"></script>
 <script src="./ear-source/bass-register-rc292.js?v=rc365"></script>
 <script src="./ear-source/fingered-bass-rc346.js?v=rc366"></script>
 <script src="./ear-source/practice-audio-rc292.js?v=rc369"></script>
@@ -16039,7 +16039,7 @@ window.BassBatch = (() => {
 <script src="./ear-source/trainer-rc266.js?v=rc393"></script>
 <script src="./fretflow-source/core.js?v=rc277"></script>
 <script src="./fretflow-source/practice-stems.js?v=rc430"></script>
-<script src="./fretflow-source/bass-evidence.js?v=rc315"></script>
+<script src="./fretflow-source/bass-evidence.js?v=rc434"></script>
 <script src="./fretflow-source/backing.js?v=rc430"></script>
 <script src="./fretflow-source/view.js?v=rc411"></script>
 <script src="./fretflow-source/controls.js?v=rc303"></script>
@@ -16048,7 +16048,7 @@ window.BassBatch = (() => {
 <script>
 (() => {
   'use strict';
-  const APP_VERSION='RC433';
+  const APP_VERSION='RC434';
   // Compatibility for previously saved loop projects; loop sharing has been removed.
   function validLegacySharedLoop(project){
     const r=project?.sharedLoop;
@@ -21957,6 +21957,10 @@ window.BassBatch = (() => {
       if(!eligible())return;
       found=await fillBassGaps(found,secondary.tracker.finish(),source,eligible,filter,recordingSource);
       if(!eligible())return;
+      if(window.BassNoteEvidence?.reviewPlucks){
+        found=await window.BassNoteEvidence.reviewPlucks(source,found,candidates,eligible,filter);
+        if(!eligible()){if(localBassSession===session)localBassSession=-1;return;}
+      }
     }
     if(recordingSource==='estimated-bass'&&localBassSession===session)localBassSession=-1;
     if(found.length||notes.length){
@@ -21976,7 +21980,7 @@ window.BassBatch = (() => {
       ensureCtx();
       const stem=await ctx.decodeAudioData(await blob.arrayBuffer());
       if(!eligible()||!buffer||Math.abs(stem.duration-buffer.duration)>.1)return;
-      await estimateMissingBass(stem,session,eligible,note=>window.BassNoteEvidence.supportsBass(stem,note));
+      await estimateMissingBass(stem,session,eligible,(note,confirmation)=>window.BassNoteEvidence.supportsBass(stem,note,confirmation));
     }catch(error){
       if(session===songSession)console.warn('Separated bass could not be checked',error);
     }finally{

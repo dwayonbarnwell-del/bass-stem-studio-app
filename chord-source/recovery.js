@@ -47,6 +47,11 @@ function extractChroma(samples,lowChroma,fullChroma){
   if(magnitude>strongest)strongest=magnitude;
  }
  if(strongest<1e-6)return chroma;
+ if(!short){
+  let bassPower=0;
+  for(let k=Math.ceil(28*size/SAMPLE_RATE);k<=Math.floor(108*size/SAMPLE_RATE);k++)bassPower=Math.max(bassPower,real[k]*real[k]+imag[k]*imag[k]);
+  chroma.bassPresent=bassPower>strongest*.08;
+ }
  for(let bin=minBin;bin<=maxBin;bin++){
   const power=real[bin]*real[bin]+imag[bin]*imag[bin];
   if(power<strongest*(short?.0016:.006) || power<real[bin-1]**2+imag[bin-1]**2 || power<real[bin+1]**2+imag[bin+1]**2)continue;
@@ -66,6 +71,27 @@ function extractChroma(samples,lowChroma,fullChroma){
   const ratio=peak.frequency/bass.frequency,harmonic=Math.max(1,Math.round(ratio));
   return Math.abs(12*Math.log2(ratio/harmonic))>.38;
  }));
+ // A low string can produce the root, third and fifth as overtones. A
+ // separate piano voice must add energy beyond that single harmonic series.
+ let fundamental=null;
+ for(let k=Math.ceil(27*size/SAMPLE_RATE);short&&k<=Math.floor(170*size/SAMPLE_RATE);k++){
+  const power=real[k]*real[k]+imag[k]*imag[k];
+  if(power<strongest*.08||power<=real[k-1]**2+imag[k-1]**2||power<real[k+1]**2+imag[k+1]**2)continue;
+  const l=Math.log(real[k-1]**2+imag[k-1]**2+1e-12),c=Math.log(power),r=Math.log(real[k+1]**2+imag[k+1]**2+1e-12);
+  const offset=Math.max(-.5,Math.min(.5,.5*(l-r)/(l+r-2*c||1)));
+  fundamental={hz:(k+offset)*SAMPLE_RATE/size,level:Math.sqrt(short?power:power/strongest)};
+  break;
+ }
+ if(fundamental&&peakRows.length>=2){
+  let total=0,unexplained=0;
+  for(const row of peakRows){
+   const ratio=row.frequency/fundamental.hz,h=Math.max(1,Math.round(ratio));
+   const fits=h<=24&&Math.abs(12*Math.log2(ratio/h))<.32;
+   total+=row.weight;
+   unexplained+=fits?Math.max(0,row.weight-1.8*fundamental.level/Math.sqrt(h)):row.weight;
+  }
+  chroma.singleBass=unexplained<.035*total;
+ }
  for(const row of peakRows){
   if(short&&(row.midi<48||row.midi>85))continue;
   let overtone=0;
@@ -109,6 +135,46 @@ function classify(evidence){
    else if(score>second)second=score;
   }
   votes.push(best&&best.score>.28&&best.coverage>.46&&best.score-second>.012?best:null);
+ }
+ return votes;
+}
+// Choose a continuous harmonic line when a low moving bass could briefly
+// favour a different triad. A chord must still have three audible pitches.
+function bassAccompaniedVotes(evidence){
+ const quiet=templates.length,states=quiet+1,frames=evidence.length;
+ const back=new Uint8Array(frames*states),supported=new Uint32Array(frames);
+ let previous=new Float64Array(states),next=new Float64Array(states);
+ for(let i=0;i<frames;i++){
+  const row=evidence[i],total=row.reduce((sum,n)=>sum+n,0);
+  let strongest=0;
+  for(let k=1;k<states;k++)if(previous[k]>previous[strongest])strongest=k;
+  for(let k=0;k<states;k++){
+   let score=total<.002?.6:0;
+   if(k!==quiet){
+    const [a,b,c]=templates[k].pitches,scale=total||1;
+    const root=row[a]/scale,inside=(row[a]+row[b]+row[c])/scale,least=Math.min(row[a],row[b],row[c])/scale;
+    if(least>.035&&inside>.48)supported[i]|=1<<k;
+    score=total<.002?-1.3:1.05*inside+1.6*Math.min(.18,least)+.035*root-.63;
+   }
+   const change=previous[strongest]-(k===quiet||strongest===quiet?.29:1.05);
+   const stay=previous[k]>=change;
+   back[i*states+k]=stay?k:strongest;
+   next[k]=(stay?previous[k]:change)+score;
+  }
+  [previous,next]=[next,previous];
+ }
+ let state=0;
+ for(let k=1;k<states;k++)if(previous[k]>previous[state])state=k;
+ const path=new Uint8Array(frames),votes=new Array(frames);
+ for(let i=frames-1;i>=0;i--){path[i]=state;state=back[i*states+state];}
+ for(let start=0;start<frames;){
+  let end=start+1,confirmed=0;
+  while(end<frames&&path[end]===path[start])end++;
+  const k=path[start],length=end-start;
+  if(k!==quiet)for(let i=start;i<end;i++)if(supported[i]&(1<<k))confirmed++;
+  const chord=confirmed>=Math.min(2,length)&&confirmed>=length*.22?templates[k]:null;
+  votes.fill(chord?{rootPc:chord.rootPc,quality:chord.quality,score:.72}:null,start,end);
+  start=end;
  }
  return votes;
 }
@@ -200,7 +266,7 @@ function mergeHarmonicAttacks(ranges,attacks){
  }
  return result;
 }
-async function harmonicAttacks(readFrame,duration,stillCurrent,progress){
+async function harmonicAttacks(readFrame,duration,stillCurrent,progress,soloFrames){
  const frames=Math.floor(duration/SHORT_STEP),frame=new Float32Array(SHORT_FFT);
  const history=[new Float64Array(12),new Float64Array(12)],attacks=[];
  let candidate=null,start=0,freshAttack=false,uncertainFrames=0;
@@ -212,6 +278,7 @@ async function harmonicAttacks(readFrame,duration,stillCurrent,progress){
   }
   readFrame(frame,(i+.5)*SHORT_STEP);
   const energy=extractChroma(frame);
+  if(i<frames)soloFrames[i]=energy.singleBass?1:0;
   let chord=i===frames?null:shortTriad(energy);
   // A ringing chord may briefly lose its cleanest pitch as another instrument enters.
   if(!chord&&i<frames&&candidate&&uncertainFrames<2){
@@ -336,9 +403,25 @@ async function scan(buffer,{progress=()=>{},stillCurrent=()=>true,existing=[],ro
  }
  if(!stillCurrent())throw Error('Song changed. No chords were added.');
 
- const ranges=await recoverShortChanges(intervalsFromVotes(classify(evidence)),readFrame,buffer.duration,stillCurrent);
- const attacks=await harmonicAttacks(readFrame,buffer.duration,stillCurrent,progress);
- const pieces=mergeHarmonicAttacks(ranges,attacks);
+ const votes=classify(evidence);
+ if(evidence.some(frame=>frame.bassPresent)){
+  // Two low-register frames within two seconds support switching to the bass-aware reading.
+  const line=bassAccompaniedVotes(evidence);
+  for(let i=0;i<votes.length;i++){
+   let count=0;
+   for(let j=Math.max(0,i-8);j<Math.min(votes.length,i+9);j++)if(evidence[j].bassPresent)count++;
+   if(count>=2&&line[i])votes[i]=line[i];
+  }
+ }
+ const ranges=await recoverShortChanges(intervalsFromVotes(votes),readFrame,buffer.duration,stillCurrent);
+ const soloFrames=new Uint8Array(Math.floor(buffer.duration/SHORT_STEP));
+ const attacks=await harmonicAttacks(readFrame,buffer.duration,stillCurrent,progress,soloFrames);
+ const pieces=mergeHarmonicAttacks(ranges,attacks).filter(chord=>{
+  const first=Math.max(0,Math.floor((chord.start-.35)/SHORT_STEP));
+  const end=Math.min(soloFrames.length,Math.ceil((chord.end+.35)/SHORT_STEP));
+  let mono=0;for(let i=first;i<end;i++)mono+=soloFrames[i];
+  return end-first<8||mono<(end-first)*.86;
+ });
  if(!stillCurrent())throw Error('Song changed. No chords were added.');
  progress(100);
  const result=addOnlyMissing(pieces,existing,buffer.duration);
