@@ -3,22 +3,28 @@
 'use strict';
 const FFT_SIZE=8192, SAMPLE_RATE=11025, STEP=.25, NEARBY_FRAMES=2, SOURCE='on-device-chord-recovery-v1';
 const NAMES=['C','C#','D','Eb','E','F','F#','G','Ab','A','Bb','B'];
-const FFT_BITS=Math.log2(FFT_SIZE);
-const bitReversed=new Uint16Array(FFT_SIZE),windowValues=new Float64Array(FFT_SIZE);
-for(let i=0;i<FFT_SIZE;i++){
- let value=i,reversed=0;
- for(let bit=0;bit<FFT_BITS;bit++){reversed=(reversed<<1)|(value&1);value>>=1;}
- bitReversed[i]=reversed;
- windowValues[i]=.5-.5*Math.cos(2*Math.PI*i/(FFT_SIZE-1));
+const SHORT_FFT=2048, SHORT_STEP=STEP/4, MIN_SHORT_FRAMES=4;
+function transformPlan(size){
+ const bits=Math.log2(size);
+ const bitReversed=new Uint16Array(size),windowValues=new Float64Array(size);
+ for(let i=0;i<size;i++){
+  let value=i,reversed=0;
+  for(let bit=0;bit<bits;bit++){reversed=(reversed<<1)|(value&1);value>>=1;}
+  bitReversed[i]=reversed;
+  windowValues[i]=.5-.5*Math.cos(2*Math.PI*i/(size-1));
+ }
+ return {bitReversed,windowValues};
 }
-function fft(real,imag){
- for(let i=0;i<FFT_SIZE;i++){
+const longPlan=transformPlan(FFT_SIZE),shortPlan=transformPlan(SHORT_FFT);
+function fft(real,imag,bitReversed){
+ const length=real.length;
+ for(let i=0;i<length;i++){
   const j=bitReversed[i];
   if(j>i){const value=real[i];real[i]=real[j];real[j]=value;}
  }
- for(let size=2;size<=FFT_SIZE;size*=2){
+ for(let size=2;size<=length;size*=2){
   const half=size/2,angle=-2*Math.PI/size,cos=Math.cos(angle),sin=Math.sin(angle);
-  for(let base=0;base<FFT_SIZE;base+=size){
+  for(let base=0;base<length;base+=size){
    let wr=1,wi=0;
    for(let j=0;j<half;j++){
     const a=base+j,b=a+half,tr=wr*real[b]-wi*imag[b],ti=wr*imag[b]+wi*real[b];
@@ -29,11 +35,13 @@ function fft(real,imag){
  }
 }
 function extractChroma(samples,lowChroma){
- const real=new Float64Array(FFT_SIZE),imag=new Float64Array(FFT_SIZE),chroma=new Float64Array(12);
- for(let i=0;i<FFT_SIZE;i++)real[i]=samples[i]*windowValues[i];
- fft(real,imag);
+ const size=samples.length,short=size===SHORT_FFT;
+ const {bitReversed,windowValues}=short?shortPlan:longPlan;
+ const real=new Float64Array(size),imag=new Float64Array(size),chroma=new Float64Array(12);
+ for(let i=0;i<size;i++)real[i]=samples[i]*windowValues[i];
+ fft(real,imag,bitReversed);
  const peakRows=[];let strongest=0;
- const minBin=Math.ceil(60*FFT_SIZE/SAMPLE_RATE),maxBin=Math.floor(1250*FFT_SIZE/SAMPLE_RATE);
+ const minBin=Math.ceil((short?42:60)*size/SAMPLE_RATE),maxBin=Math.floor((short?1530:1250)*size/SAMPLE_RATE);
  for(let bin=minBin;bin<=maxBin;bin++){
   const magnitude=real[bin]*real[bin]+imag[bin]*imag[bin];
   if(magnitude>strongest)strongest=magnitude;
@@ -41,16 +49,17 @@ function extractChroma(samples,lowChroma){
  if(strongest<1e-6)return chroma;
  for(let bin=minBin;bin<=maxBin;bin++){
   const power=real[bin]*real[bin]+imag[bin]*imag[bin];
-  if(power<strongest*.006 || power<real[bin-1]**2+imag[bin-1]**2 || power<real[bin+1]**2+imag[bin+1]**2)continue;
+  if(power<strongest*(short?.0016:.006) || power<real[bin-1]**2+imag[bin-1]**2 || power<real[bin+1]**2+imag[bin+1]**2)continue;
   const left=Math.log(real[bin-1]**2+imag[bin-1]**2+1e-12);
   const right=Math.log(real[bin+1]**2+imag[bin+1]**2+1e-12);
   const centre=Math.log(power),denominator=left-2*centre+right;
   const offset=denominator?Math.max(-.5,Math.min(.5,(left-right)/(2*denominator))):0;
-  const frequency=(bin+offset)*SAMPLE_RATE/FFT_SIZE,midiFloat=69+12*Math.log2(frequency/440),midi=Math.round(midiFloat);
-  if(Math.abs(midiFloat-midi)>.34||midi<36||midi>90)continue;
-  peakRows.push({frequency,midi,weight:Math.sqrt(power/strongest)});
+  const frequency=(bin+offset)*SAMPLE_RATE/size,midiFloat=69+12*Math.log2(frequency/440),midi=Math.round(midiFloat);
+  if(Math.abs(midiFloat-midi)>.34||midi<(short?28:36)||midi>90)continue;
+  peakRows.push({frequency,midi,weight:Math.sqrt(short?power:power/strongest)});
  }
  for(const row of peakRows){
+  if(short&&(row.midi<48||row.midi>85))continue;
   let overtone=0;
   for(const lower of peakRows){
    if(lower.frequency>=row.frequency/1.7)break;
@@ -106,6 +115,74 @@ function intervalsFromVotes(votes){
  }
  return ranges;
 }
+// Inspect the attack of a possible passing chord only near a change between
+// two established chords. Moving bass notes alone should not create a change.
+function shortTriad(chroma){
+ const total=chroma.reduce((sum,n)=>sum+n,0);
+ if(total<.002)return null;
+ let best=null,first=0,second=0;
+ for(const triad of templates){
+  const [a,b,c]=triad.pitches;
+  const sum=chroma[a]+chroma[b]+chroma[c];
+  if(sum>first){second=first;first=sum;best=triad;}
+  else if(sum>second)second=sum;
+ }
+ if(!best||first<.72*total||first-second<.06*total)return null;
+ return best.pitches.every(pc=>chroma[pc]>=.07*total)?best:null;
+}
+function passingAtBoundary(left,right,frameAt,duration){
+ const first=Math.max(2,Math.floor((left.end-.5)/SHORT_STEP));
+ const limit=Math.min(Math.floor(duration/SHORT_STEP),Math.ceil((right.start+.75)/SHORT_STEP));
+ let candidate=null,start=first;
+ function finish(end){
+  const count=end-start;
+  if(!candidate||count<MIN_SHORT_FRAMES||count>9)return null;
+  // Require a fresh attack on at least two distinct chord tones.
+  const rising=candidate.pitches.filter(pc=>{
+   const before=Math.max(frameAt(start-2)[pc],frameAt(start-1)[pc]);
+   const attack=Math.max(frameAt(start)[pc],frameAt(start+1)[pc],frameAt(start+2)[pc]);
+   return attack>4*before+.1;
+  });
+  if(rising.length<2)return null;
+  const from=start*SHORT_STEP,to=end*SHORT_STEP;
+  if(from-left.start<2*STEP||right.end-to<2*STEP)return null;
+  return {start:from,end:to,rootPc:candidate.rootPc,quality:candidate.quality,shortChange:true,score:.72};
+ }
+ for(let i=first;i<=limit;i++){
+  let chord=i<limit?shortTriad(frameAt(i)):null;
+  if(chord&&[left,right].some(n=>n.rootPc===chord.rootPc&&n.quality===chord.quality))chord=null;
+  if(chord!==candidate){
+   const found=finish(i);
+   if(found)return found;
+   candidate=chord;start=i;
+  }
+ }
+ return null;
+}
+async function recoverShortChanges(ranges,readFrame,duration,stillCurrent){
+ const result=[],frame=new Float32Array(SHORT_FFT);
+ let boundaries=0;
+ for(let i=0;i<ranges.length;i++){
+  const left=ranges[i],right=ranges[i+1];result.push(left);
+  if(!right||right.start-left.end>1||(left.rootPc===right.rootPc&&left.quality===right.quality))continue;
+  if(++boundaries%4===0)await new Promise(resolve=>setTimeout(resolve,0));
+  if(!stillCurrent())throw Error('Song changed. No chords were added.');
+  const cache=new Map();
+  function frameAt(index){
+   if(!cache.has(index)){
+    readFrame(frame,(index+.5)*SHORT_STEP);
+    cache.set(index,extractChroma(frame));
+   }
+   return cache.get(index);
+  }
+  const passing=passingAtBoundary(left,right,frameAt,duration);
+  if(passing){
+   left.end=Math.min(left.end,passing.start);right.start=Math.max(right.start,passing.end);
+   result.push(passing);
+  }
+ }
+ return result;
+}
 function addOnlyMissing(candidateRanges,savedChords,duration){
  // Saved chords, especially manually corrected ones, always take precedence.
  const old=(Array.isArray(savedChords)?savedChords:[]).filter(c=>c&&c.source!==SOURCE||c?.manual===true);
@@ -125,11 +202,12 @@ function addOnlyMissing(candidateRanges,savedChords,duration){
    if(!pieces.length)break;
   }
   for(const part of pieces){
-   if(part.end-part.start<2*STEP)continue;
+   const minimum=candidate.shortChange===true?MIN_SHORT_FRAMES*SHORT_STEP:2*STEP;
+   if(part.end-part.start<minimum-.0005)continue;
    const quality=candidate.quality,rootPc=candidate.rootPc;
    added.push({start:Number(part.start.toFixed(3)),end:Number(part.end.toFixed(3)),rootPc,quality,
      label:NAMES[rootPc]+(quality==='min'?'m':''),confidence:Number(Math.min(.86,Math.max(.71,Number.isFinite(candidate.score)?.66+.6*candidate.score:Number(candidate.confidence)||.71)).toFixed(3)),
-     evidenceVersion:'local-chord-v1',uncertain:true,manual:false,bassPc:null,source:SOURCE});
+     ...(candidate.shortChange===true?{shortChange:true}:{}),evidenceVersion:'local-chord-v1',uncertain:true,manual:false,bassPc:null,source:SOURCE});
   }
  }
  return {added,old};
@@ -158,24 +236,28 @@ async function scan(buffer,{progress=()=>{},stillCurrent=()=>true,existing=[],ro
  if(!channels.length)throw Error('No playable audio was found.');
  const frame=new Float32Array(FFT_SIZE),evidence=[],low=[];
  const count=Math.ceil(buffer.duration/STEP),ratio=sr/SAMPLE_RATE;
- for(let sample=0;sample<count;sample++){
-  if(!stillCurrent())throw Error('Song changed. No chords were added.');
-  const offset=(sample+.5)*STEP*sr-FFT_SIZE*ratio/2;
-  for(let n=0;n<FFT_SIZE;n++){
+ function readFrame(frame,centre){
+  const offset=centre*sr-frame.length*ratio/2;
+  for(let n=0;n<frame.length;n++){
    const pos=offset+n*ratio,index=Math.floor(pos),fraction=pos-index;
    if(index<0||index+1>=length){frame[n]=0;continue;}
    let value=0;
    for(const channel of channels)value+=channel[index]*(1-fraction)+channel[index+1]*fraction;
    frame[n]=value/channels.length;
   }
+ }
+ for(let sample=0;sample<count;sample++){
+  if(!stillCurrent())throw Error('Song changed. No chords were added.');
+  readFrame(frame,(sample+.5)*STEP);
   const bassChroma=rootWindows.length?new Float64Array(12):undefined;
   evidence.push(extractChroma(frame,bassChroma));
   if(bassChroma)low.push(bassChroma);
   if(sample%24===0){progress(Math.round(sample/count*100));await new Promise(resolve=>setTimeout(resolve,0));}
  }
  if(!stillCurrent())throw Error('Song changed. No chords were added.');
+ const pieces=await recoverShortChanges(intervalsFromVotes(classify(evidence)),readFrame,buffer.duration,stillCurrent);
+ if(!stillCurrent())throw Error('Song changed. No chords were added.');
  progress(100);
- const pieces=intervalsFromVotes(classify(evidence));
  const result=addOnlyMissing(pieces,existing,buffer.duration);
  if(rootWindows.length)result.roots=guideRoots(evidence,low,rootWindows);
  return result;

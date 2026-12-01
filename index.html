@@ -15978,7 +15978,7 @@ window.BassBatch = (() => {
 </dialog>
 
 <dialog id="pianoEditor" aria-labelledby="pianoEditTitle"><h2 id="pianoEditTitle">Correct melody note</h2><label>Note<select id="pianoPitch"></select></label><label>Start (seconds)<input id="pianoStart" type="number" min="0" step="0.01"></label><label>End (seconds)<input id="pianoEnd" type="number" min="0" step="0.01"></label><p id="pianoEditError" role="alert"></p><div class="piano-edit-actions"><button id="pianoSaveNote" type="button">Save note</button> <button id="pianoDelete" type="button">Delete note</button> <button id="pianoUndo" type="button" disabled>Undo last change</button> <button id="pianoCloseNote" type="button">Close</button></div></dialog>
-<script src="./chord-source/recovery.js?v=rc318"></script>
+<script src="./chord-source/recovery.js?v=rc432"></script>
 <script src="./ear-source/bass-register-rc292.js?v=rc365"></script>
 <script src="./ear-source/fingered-bass-rc346.js?v=rc366"></script>
 <script src="./ear-source/practice-audio-rc292.js?v=rc369"></script>
@@ -16037,7 +16037,7 @@ window.BassBatch = (() => {
 <script>
 (() => {
   'use strict';
-  const APP_VERSION='RC431';
+  const APP_VERSION='RC432';
   // Compatibility for previously saved loop projects; loop sharing has been removed.
   function validLegacySharedLoop(project){
     const r=project?.sharedLoop;
@@ -21763,6 +21763,47 @@ window.BassBatch = (() => {
     return result;
   }
 
+  // Locate the pluck in a separated bass track when a pitch frame starts late.
+  async function refineBassAttacks(events,audio,stillCurrent){
+    if(!events.length)return events;
+    const rate=audio.sampleRate;
+    const channels=Array.from({length:audio.numberOfChannels},(_,i)=>audio.getChannelData(i));
+    if(!channels.length)return events;
+    const block=Math.max(1,Math.round(.005*rate)),stride=Math.max(1,Math.floor(rate/4000));
+    const power=new Float64Array(16),result=events.slice();
+    for(let index=0;index<events.length;index++){
+      if(index&&index%64===0)await new Promise(resolve=>setTimeout(resolve,0));
+      if(!stillCurrent())return events;
+      const note=events[index];
+      if(note.manual||note.start<.035)continue;
+      const earliest=Math.max(0,events[index-1]?.end||0,note.start-.05);
+      if(note.start-earliest<.005)continue;
+      const centre=Math.round(note.start*rate);
+      for(let bin=0;bin<power.length;bin++){
+        const first=centre+(bin-14)*block,stop=Math.min(channels[0].length,first+block);
+        let energy=0,count=0;
+        for(let i=Math.max(0,first);i<stop;i+=stride){
+          let sample=0;
+          for(const channel of channels)sample+=channel[i];
+          energy+=(sample/channels.length)**2;
+          count++;
+        }
+        power[bin]=count?energy/count:0;
+      }
+      let strongest=0,start=note.start;
+      for(let bin=4;bin<=13;bin++){
+        const time=note.start+(bin-14)*block/rate;
+        if(time<earliest)continue;
+        const before=(power[bin-4]+power[bin-3]+power[bin-2]+power[bin-1])/4;
+        const after=(power[bin]+power[bin+1]+power[bin+2])/3;
+        const rise=after-before;
+        if(after>=.00001&&after>=3*before&&rise>strongest){strongest=rise;start=time;}
+      }
+      if(start<note.start)result[index]={...note,start};
+    }
+    return result;
+  }
+
   async function estimateMissingBass(source,session,eligible=()=>session===songSession&&!aiBusy&&!offlineAnalysisReady,filter=()=>true,recordingSource='estimated-bass-stem'){
     if(localBassSession===session&&recordingSource==='estimated-bass-stem')return;
     localBassSession=session;
@@ -21800,6 +21841,10 @@ window.BassBatch = (() => {
     }
     found=await markBassSlides(found,source,eligible);
     if(!eligible())return;
+    if(recordingSource==='estimated-bass-stem'){
+      found=await refineBassAttacks(found,source,eligible);
+      if(!eligible())return;
+    }
     if(recordingSource==='estimated-bass'&&localBassSession===session)localBassSession=-1;
     if(found.length||notes.length){
       if(notes.length)rememberAnalysis('Before checking bass tone');
