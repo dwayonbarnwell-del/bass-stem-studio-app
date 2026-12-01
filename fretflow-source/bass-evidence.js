@@ -282,5 +282,10 @@ window.BassNoteEvidence=(()=>{
     return joinedBends(trimmed,plucks,audio,current,exposed);
   }
 
-  return {supportsBass,reviewPlucks};
+  async function reviewStemPlucks(audio, notes, raw, current, filter) {
+    const checked = await reviewPlucks(audio, notes, raw, current, filter);
+    if (!current() || !window.BassPluckReview) return checked;
+    return window.BassPluckReview.review(audio, checked, raw, current, note => filter(note, verifiedPluck));
+  }
+  return {supportsBass, reviewPlucks: reviewStemPlucks};
 })();
