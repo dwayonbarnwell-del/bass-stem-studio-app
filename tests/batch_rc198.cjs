@@ -22,11 +22,11 @@ function zip(songs,trail=0){
   return new File([...local,dir,e,Buffer.alloc(trail)],'Worship 2 Mp3.zip',{type:'application/zip',lastModified:17});
 }
 function setup(){
-  const dom=new Map(),saved=new Set();let access=false;
+  const storage=new Map(),dom=new Map(),saved=new Set();let access=false;
   const get=id=>{if(!dom.has(id))dom.set(id,{textContent:'',disabled:false,hidden:false,replaceChildren(){this.items=[];},append(){}});return dom.get(id)};
   const ctx={File,Blob,Response,DecompressionStream,TextDecoder,DataView,Set,Map,Error,Number,String,JSON,Uint8Array,setTimeout,
     document:{getElementById:get,createElement:()=>({append(){},title:'',textContent:''})},
-    localStorage:{getItem:()=>null,setItem:()=>{}},
+    localStorage:{getItem:key=>storage.get(key)??null,setItem:(key,value)=>storage.set(key,value)},
     window:{BassDialog:{confirm:async()=>true},BassLibrary:{
       hasProject:async name=>{if(!access)throw Error('Folder permission expired');return saved.has(name);},
       ensureBatchAccess:async()=>{access=true;return true;}

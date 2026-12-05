@@ -178,8 +178,8 @@ window.BassBacking=(()=>{
   }catch(e){if(mine===token){ready=false;enabled=false;vocalsMuted=false;api.setMuted(false);route();message=availableBlobs?'Mute audio could not load. Tap Vocals to retry.':e.message||'Could not prepare mute controls.';}}
   finally{if(mine===token){busy=false;changed();}}
  }
- async function prepareForSong({cloudOnly=false}={}){
-  const s=api.get(),cloud=!!api.cloudEnabled?.();
+ async function prepareForSong({cloudOnly=false,batchCloud=false}={}){
+  const s=api.get(),cloud=batchCloud||!!api.cloudEnabled?.();
   if(cloudOnly&&!cloud)return;
   if(!s.loaded||s.busy||busy||enabled||saved?.version===2||attemptedSession===s.session)return;
   attemptedSession=s.session;
@@ -465,5 +465,5 @@ window.BassBacking=(()=>{
   }
  }
  function init(hooks){api=hooks;const master=api.get().master;for(const event of ['play','pause','seeking','seeked','ratechange','ended'])master.addEventListener(event,()=>void sync(true));}
- return {init,validWav,packLibraryTracks,canRestore,prepareForSong,toggle,cancel,reset,sync,restore,bandExcerpt,rehearsalBand,rehearsalStems,cancelRehearsalBand,exportData:()=>saved,state:()=>({enabled,busy,ready,vocalsReady:ready&&saved?.version===2,canRetry:attemptedSession!==null&&attemptedSession===api?.get().session&&!busy,vocalsMuted,bassMuted:!!api?.get().bassMuted,message}),pcmPart,wav};
+ return {init,cachedSongPart,validWav,packLibraryTracks,canRestore,prepareForSong,toggle,cancel,reset,sync,restore,bandExcerpt,rehearsalBand,rehearsalStems,cancelRehearsalBand,exportData:()=>saved,state:()=>({enabled,busy,ready,vocalsReady:ready&&saved?.version===2,canRetry:attemptedSession!==null&&attemptedSession===api?.get().session&&!busy,vocalsMuted,bassMuted:!!api?.get().bassMuted,message}),pcmPart,wav};
 })();

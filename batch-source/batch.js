@@ -81,12 +81,12 @@ window.BassBatch = (() => {
   function updateElapsed(){
     const element=$('batchTiming');
     if(!element)return;
-    const active=entries.find(item=>item.startedAt && ['Opening','Reopening','Analysing','Saving'].includes(item.status));
+    const active=entries.find(item=>item.startedAt && ['Opening','Reopening','Analysing','Preparing tracks','Saving'].includes(item.status));
     element.textContent=active ? active.status+' · '+active.name+' · '+formatElapsed(Date.now()-active.startedAt) : '';
   }
   function tell(message) {
     const status=$('batchStatus');if(!status)return;
-    const active=entries.find(item=>item.startedAt&&['Opening','Reopening','Analysing','Saving'].includes(item.status));
+    const active=entries.find(item=>item.startedAt&&['Opening','Reopening','Analysing','Preparing tracks','Saving'].includes(item.status));
     const repeated=active&&String(message).includes(active.name)&&/^(?:Opening:|Returning to:|Analysing |Checking full analysis and saving:)/.test(message);
     status.textContent=repeated?'':message;
   }
@@ -124,9 +124,9 @@ window.BassBatch = (() => {
       ].filter(Boolean).join(' · ')].filter(Boolean).join(' | ');
       if(details)state.title=details;
       line.append(title,state);
-      if(unfinished(item)&&reason){
+      if(reason&&(unfinished(item)||item.reason!=='Already saved')){
         const detail=document.createElement('small');
-        detail.style.cssText='grid-column:1/-1;line-height:1.4;overflow-wrap:anywhere';
+        detail.className='batch-detail';
         detail.textContent=reason;
         line.append(detail);
       }
@@ -200,6 +200,29 @@ window.BassBatch = (() => {
     const type = audio.has(ext(name)) ? (ext(name)==='mp3'?'audio/mpeg':'audio/'+ext(name)) : 'video/'+ext(name);
     return new File([blob],name,{type,lastModified:archive.lastModified});
   }
+  async function checkSaved(item){
+    const library=window.BassLibrary;
+    const saved=library.batchProject?await library.batchProject(item.title,true):
+      await library.hasProject(item.title)?{ready:true}:null;
+    item.savedMutesPending=!!saved&&!saved.ready;
+    if(saved){
+      item.status=saved.ready?'Saved':'Check mutes';
+      item.reason=saved.ready?'Already saved':'Check mute tracks in the saved song';
+    }
+    return !!saved;
+  }
+  async function finishSaved(item){
+    item.status='Checking mutes';draw();
+    try{
+      const matched=await window.BassLibrary.finishBatchProject(item.title,()=>getSong(item),
+        percent=>tell(item.name+' · preparing mute tracks '+percent+'%'));
+      item.status=matched?'Saved':'Skipped';
+      item.reason=matched?'Mute tracks ready':'A different recording has this saved title. The existing file was kept.';
+    }catch(error){
+      item.status='Check mutes';item.reason='Song saved. Mute tracks need attention: '+errorMessage(error);
+    }
+    draw();
+  }
   async function choose(file) {
     if (working || !file) return;
     const request=++selectionId;
@@ -234,9 +257,7 @@ window.BassBatch = (() => {
         if(request!==selectionId)return;
         if(item.status==='Skipped')continue;
         try {
-          if(await window.BassLibrary.hasProject(item.title)){
-            item.status='Saved';completed.add(item.name+'|'+item.size+'|'+item.crc);
-          }
+          await checkSaved(item);
         }catch(err){
           accessWarning=errorMessage(err);
           break; // Keep the valid ZIP. Ask for library permission on Start.
@@ -248,9 +269,10 @@ window.BassBatch = (() => {
       }
       if(request!==selectionId)return;
       const ready=entries.filter(i=>i.status==='Queued').length;
+      const checks=entries.filter(i=>i.savedMutesPending).length;
       const saved=entries.filter(i=>i.status==='Saved').length;
       const skipped=entries.filter(i=>i.status==='Skipped').length;
-      archiveMessage=entries.length+' songs found · '+(accessWarning?'Saved projects not yet checked. Tap Start batch to reconnect your library folder.':saved+' already saved · '+ready+' ready'+(skipped?' · '+skipped+' skipped':'')+'.');
+      archiveMessage=entries.length+' songs found · '+(accessWarning?'Library access needs confirming. Tap Start batch to reconnect your library folder.':saved+' already saved · '+ready+' ready'+(checks?' · '+checks+' to check for mutes':'')+(skipped?' · '+skipped+' skipped':'')+'.');
       if(!accessWarning)markHeldRows();
     }catch(err){
       if(request!==selectionId)return;
@@ -279,8 +301,9 @@ window.BassBatch = (() => {
     }finally{checking=false;draw();}
   }
   async function attempt(item, {allowNewAnalysis=true,retry=false,paidRestart=false}={}) {
-    if (await window.BassLibrary.hasProject(item.title)) {
-      item.status='Saved';item.reason='Already saved in your chosen library';return;
+    if(await checkSaved(item)){
+      if(item.savedMutesPending)await finishSaved(item);
+      return;
     }
     if (hooks.hasPending?.()) throw Error('An earlier bass analysis job may still be charged or awaiting a result. Resolve it before processing another song.');
     item.status=retry?'Reopening':'Opening';
@@ -315,6 +338,7 @@ window.BassBatch = (() => {
     // Reuse the bass track first; only request sections when genuinely missing.
     // Saved and in-progress section jobs are checked before any new section upload.
     if(hooks.completeSong){
+      item.status='Preparing tracks';draw();
       const allowNewSections=!!paidRestart||(Number(item.sectionRequests)||0)===0;
       if(allowNewSections){
         item.sectionRequests=(Number(item.sectionRequests)||0)+1;
@@ -337,7 +361,8 @@ window.BassBatch = (() => {
     if (!saved?.noteCount) throw Error('The saved project was not confirmed.');
     item.timing.totalMs=Date.now()-item.startedAt;
     item.startedAt=null;
-    item.status='Saved';item.reason=saved.warning||'';item.analysisStarted=true;storeRetryState(item);
+    item.savedMutesPending=saved.mutesReady===false;
+    item.status=item.savedMutesPending?'Check mutes':'Saved';item.reason=saved.warning||'';item.analysisStarted=true;storeRetryState(item);
     completed.add(item.name+'|'+item.size+'|'+item.crc);
     try {localStorage.setItem(storageKey,JSON.stringify([...completed]));}catch {}
     const held=heldFor(item);
@@ -382,7 +407,8 @@ window.BassBatch = (() => {
       }
       const saved=await hooks.save(item.title);
       if(!saved?.noteCount)throw Error('Saved project was not confirmed.');
-      item.status='Saved';item.reason='';item.waitingForResult=false;item.analysisStarted=true;storeRetryState(item);
+      item.savedMutesPending=saved.mutesReady===false;
+      item.status=item.savedMutesPending?'Check mutes':'Saved';item.reason=saved.warning||'';item.waitingForResult=false;item.analysisStarted=true;storeRetryState(item);
       completed.add(item.name+'|'+item.size+'|'+item.crc);
       try{localStorage.setItem(storageKey,JSON.stringify([...completed]));}catch{}
       hooks.removeHeld?.(job.signature);
@@ -485,7 +511,7 @@ window.BassBatch = (() => {
     }
   }
   function canOfferPaidRestart(item){
-    if(!unfinished(item)||item.waitingForResult)return false;
+    if(!unfinished(item)||item.savedMutesPending||item.waitingForResult)return false;
     // A bass upload and a sections repair are separate steps. Do not block
     // section-only repair merely because the bass was completed in this run.
     if(item.bassReady&&item.sectionIncomplete)return !item.sectionRepairThisRun;
@@ -522,10 +548,8 @@ window.BassBatch = (() => {
         if(window.BassLibrary.ensureBatchAccess)await window.BassLibrary.ensureBatchAccess();
         for(const item of entries){
           if(stopAfterCurrent)break;
-          if(!unfinished(item))continue;
-          if(await window.BassLibrary.hasProject(item.title)){
-            item.status='Saved';item.reason='';completed.add(itemKey(item));
-          }
+          if(item.status==='Skipped')continue;
+          if(!await checkSaved(item)&&item.status==='Saved')item.status='Queued';
         }
         accessWarning='';
         archiveMessage='Library connected · '+entries.filter(i=>i.status==='Saved').length+' saved songs recognised.';
@@ -540,13 +564,19 @@ window.BassBatch = (() => {
       const selectedLimit=String($('batchLimit')?.value||'all');
       const perRun=['5','10','15','20'].includes(selectedLimit)?Number(selectedLimit):remaining.length;
       // Rotate previously checked rows so persistent failures cannot block later songs.
-      const selectedForRun=remaining.slice().sort((a,b)=>(a.lastVisit||0)-(b.lastVisit||0)).slice(0,perRun);
+      const selected=remaining.slice().sort((a,b)=>(a.lastVisit||0)-(b.lastVisit||0)).slice(0,perRun);
       const confirmed=await window.BassDialog.confirm(
-        (selectedLimit==='all'?'Process all '+remaining.length+' remaining songs continuously':'Process '+selectedForRun.length+' of '+remaining.length+' remaining songs')+' using your existing RunPod analysis? Songs run one at a time, and each completed project is saved immediately. Failed songs will be checked again before the run ends. You can stop after the current song. Analysis, missing sections and authorised failed-job retries may incur charges. Unknown uploads stay protected from duplicate submissions. Keep this tab open.',
+        (selectedLimit==='all'?'Process all '+remaining.length+' remaining songs continuously':'Process '+selected.length+' of '+remaining.length+' remaining songs')+' using your existing RunPod analysis? Songs run one at a time, and each completed project is saved immediately. Failed songs will be checked again before the run ends. You can stop after the current song. Bass analysis, missing sections, mute preparation and authorised failed-job retries may incur charges. Unknown uploads stay protected from duplicate submissions. Keep this tab open.',
         {title:'Confirm batch analysis',accept:'Start batch'}
       );
       if(!confirmed||stopAfterCurrent){tell('Batch cancelled. Saved songs and earlier job records are kept.');return;}
       starting=false;draw();
+      const selectedForRun=selected.filter(item=>!item.savedMutesPending);
+      for(const item of selected.filter(item=>item.savedMutesPending)){
+        if(stopAfterCurrent)break;
+        item.lastVisit=Date.now();storeRetryState(item);
+        await finishSaved(item);
+      }
       for(const item of selectedForRun){
         // These guards belong to this click/run, not the lifetime of the ZIP.
         item.submittedThisRun=false;item.sectionRepairThisRun=false;item.waitingForResult=false;
@@ -563,7 +593,7 @@ window.BassBatch = (() => {
       if(!stopAfterCurrent)await recoverSectionRows(selectedForRun);
       for(const item of selectedForRun){
         if(stopAfterCurrent)break;
-        if(!unfinished(item)||heldFor(item))continue;
+        if(!unfinished(item)||item.savedMutesPending||heldFor(item))continue;
         try{await attempt(item,{allowNewAnalysis:item.analysisStarted===false,retry:item.status!=='Queued'});}
         catch(err){preserveFailure(item,err);}
         // Completed results can expire: collect earlier jobs between songs as well.
@@ -571,7 +601,7 @@ window.BassBatch = (() => {
         if(!stopAfterCurrent)await recoverSectionRows(selectedForRun);
       }
       if(!stopAfterCurrent){
-        for(const item of selectedForRun.filter(item=>unfinished(item)&&!heldFor(item))){
+        for(const item of selectedForRun.filter(item=>unfinished(item)&&!item.savedMutesPending&&!heldFor(item))){
           if(stopAfterCurrent)break;
           try{await attempt(item,{allowNewAnalysis:item.analysisStarted===false,retry:true});}
           catch(err){preserveFailure(item,err,true);}
@@ -595,7 +625,7 @@ window.BassBatch = (() => {
       const left=entries.filter(unfinished).length;
       const waiting=entries.filter(i=>unfinished(i)&&i.waitingForResult).length;
       const review=entries.filter(i=>i.status==='Needs review').length;
-      tell((stopAfterCurrent?'Stopped after this song. ':'Batch finished. ')+saved+' saved; '+left+' left'+(waiting?'; '+waiting+' still running':'')+(review?'; '+review+' need help':'')+(left?'. All earlier work is kept.':'.'));
+      tell((stopAfterCurrent?'Stopped after this song. ':'Batch finished. ')+saved+' saved; '+left+' left to process'+(waiting?'; '+waiting+' still running':'')+(review?'; '+review+' need help':'')+(left?'. All earlier work is kept.':'.'));
     }catch(err){
       // A stopped worker must not leave an entry looking actively in progress.
       // Preserve pending-job state so Continue can collect the same paid job.
@@ -612,12 +642,12 @@ window.BassBatch = (() => {
   function build() {
     if(dialog)return;
     const css=document.createElement('style');
-    css.textContent="\n#bassBatchDialog{box-sizing:border-box;width:min(660px,calc(100vw - 24px));max-width:none;max-height:calc(100dvh - 28px);padding:18px;background:#122335;color:#edf5fc;border:1px solid #49677d;border-radius:16px;box-shadow:0 20px 60px #0008;overflow:auto;font:600 14px/1.45 system-ui,-apple-system,Arial,sans-serif}\n#bassBatchDialog *,#bassBatchDialog *::before,#bassBatchDialog *::after{box-sizing:border-box}\n#bassBatchDialog::backdrop{background:rgba(2,9,17,.72)}\n#bassBatchDialog h2{font:750 18px/1.25 system-ui,-apple-system,Arial,sans-serif;margin:0 0 8px;color:#fff}\n#bassBatchDialog p{margin:0}\n#bassBatchDialog .batch-description{color:#c6d5e3;font:600 14px/1.5 system-ui,-apple-system,Arial,sans-serif;margin:0 0 16px}\n#bassBatchDialog .batch-file-card{padding:14px;border:1px solid #385a75;border-radius:12px;background:#0b1b2b}\n#bassBatchDialog .batch-label{display:block;font-weight:750;font-size:14px;margin-bottom:8px}\n#bassBatchDialog .batch-file-row{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);align-items:stretch;gap:10px}\n#bassBatchDialog button{font:750 14px/1.3 system-ui,-apple-system,Arial,sans-serif;min-width:0;min-height:56px;width:100%;padding:10px 8px;border-radius:10px;border:1px solid #5a819b;color:#f4f9ff;background:#245371;display:flex;align-items:center;justify-content:center;text-align:center;white-space:normal;overflow-wrap:break-word;cursor:pointer}\n#bassBatchDialog button:focus-visible{outline:3px solid #9adaf0;outline-offset:2px}\n#bassBatchDialog button:disabled{opacity:.50;cursor:not-allowed}\n#bassBatchDialog #batchStart{background:#276f6a;border-color:#64a9a1}\n#bassBatchDialog #batchClose{background:#132c42}\n#bassBatchDialog .batch-file-name{display:flex;align-items:center;justify-content:center;min-width:0;overflow-wrap:anywhere;text-align:center;padding:10px;border:1px solid #344f66;border-radius:10px;color:#e6f0f6;font-size:14px;background:#112b3d}\n#bassBatchDialog .batch-file-input{position:absolute;width:1px;height:1px;opacity:0;pointer-events:none}\n#bassBatchDialog .batch-archive{font:600 14px/1.45 system-ui,-apple-system,Arial,sans-serif;color:#c7e2ef;margin:10px 0 0}\n#bassBatchDialog .batch-summary{margin:12px 0 8px;color:#f3fbff}\n#bassBatchDialog .batch-size{display:flex;align-items:center;justify-content:center;flex-wrap:wrap;gap:10px;margin:12px 0;font:700 14px/1.4 system-ui,sans-serif;color:#fff}\n#bassBatchDialog .batch-size select{min-height:44px;min-width:70px;padding:8px;border-radius:8px;border:1px solid #6893aa;background:#102d42;color:#fff;font:700 14px system-ui,sans-serif}\n#bassBatchDialog #batchTiming{margin-top:8px;color:#bde9f0;font:700 14px/1.5 system-ui,sans-serif}\n#bassBatchDialog #batchSongs{list-style:none;margin:8px 0;padding:0;max-height:32dvh;overflow:auto;border:1px solid #38536b;border-radius:10px;background:#0c1b2d}\n#bassBatchDialog #batchSongs li{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:12px;padding:11px 12px;border-bottom:1px solid #284359;color:#eaf4fc}\n#bassBatchDialog #batchSongs li:last-child{border-bottom:0}\n#bassBatchDialog #batchSongs li span{min-width:0;overflow-wrap:anywhere}\n#bassBatchDialog #batchSongs li strong{font-size:13px;text-align:right;color:#c4e7e5}\n#bassBatchDialog .batch-feedback{font:600 14px/1.45 system-ui,-apple-system,Arial,sans-serif;color:#bfe5ef;margin:10px 0}\n#bassBatchDialog .batch-feedback:empty{display:none}\n#bassBatchDialog .batch-actions{position:sticky;bottom:-18px;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;padding:12px 0 18px;background:#122335}\n@media(max-width:370px){#bassBatchDialog{padding:14px}#bassBatchDialog button{font-size:13px;min-height:60px}#bassBatchDialog .batch-actions{bottom:-14px;padding-bottom:14px}}\n";
+    css.textContent="\n#bassBatchDialog{box-sizing:border-box;width:min(660px,calc(100vw - 24px));max-width:none;max-height:calc(100dvh - 28px);padding:18px;background:#122335;color:#edf5fc;border:1px solid #49677d;border-radius:16px;box-shadow:0 20px 60px #0008;overflow:auto;font:600 14px/1.45 system-ui,-apple-system,Arial,sans-serif}\n#bassBatchDialog *,#bassBatchDialog *::before,#bassBatchDialog *::after{box-sizing:border-box}\n#bassBatchDialog::backdrop{background:rgba(2,9,17,.72)}\n#bassBatchDialog h2{font:750 18px/1.25 system-ui,-apple-system,Arial,sans-serif;margin:0 0 8px;color:#fff}\n#bassBatchDialog p{margin:0}\n#bassBatchDialog .batch-description{color:#c6d5e3;font:600 14px/1.5 system-ui,-apple-system,Arial,sans-serif;margin:0 0 16px}\n#bassBatchDialog .batch-file-card{padding:14px;border:1px solid #385a75;border-radius:12px;background:#0b1b2b}\n#bassBatchDialog .batch-label{display:block;font-weight:750;font-size:14px;margin-bottom:8px}\n#bassBatchDialog .batch-file-row{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);align-items:stretch;gap:10px}\n#bassBatchDialog button{font:750 14px/1.3 system-ui,-apple-system,Arial,sans-serif;min-width:0;min-height:56px;width:100%;padding:10px 8px;border-radius:10px;border:1px solid #5a819b;color:#f4f9ff;background:#245371;display:flex;align-items:center;justify-content:center;text-align:center;white-space:normal;overflow-wrap:break-word;cursor:pointer}\n#bassBatchDialog button:focus-visible{outline:3px solid #9adaf0;outline-offset:2px}\n#bassBatchDialog button:disabled{opacity:.50;cursor:not-allowed}\n#bassBatchDialog #batchStart{background:#276f6a;border-color:#64a9a1}\n#bassBatchDialog #batchClose{background:#132c42}\n#bassBatchDialog .batch-file-name{display:flex;align-items:center;justify-content:center;min-width:0;overflow-wrap:anywhere;text-align:center;padding:10px;border:1px solid #344f66;border-radius:10px;color:#e6f0f6;font-size:14px;background:#112b3d}\n#bassBatchDialog .batch-file-input{position:absolute;width:1px;height:1px;opacity:0;pointer-events:none}\n#bassBatchDialog .batch-archive{font:600 14px/1.45 system-ui,-apple-system,Arial,sans-serif;color:#c7e2ef;margin:10px 0 0}\n#bassBatchDialog .batch-summary{margin:12px 0 8px;color:#f3fbff}\n#bassBatchDialog .batch-size{display:flex;align-items:center;justify-content:center;flex-wrap:wrap;gap:10px;margin:12px 0;font:700 14px/1.4 system-ui,sans-serif;color:#fff}\n#bassBatchDialog .batch-size select{min-height:44px;min-width:70px;padding:8px;border-radius:8px;border:1px solid #6893aa;background:#102d42;color:#fff;font:700 14px system-ui,sans-serif}\n#bassBatchDialog #batchTiming{margin-top:8px;color:#bde9f0;font:700 14px/1.5 system-ui,sans-serif}\n#bassBatchDialog #batchSongs{list-style:none;margin:8px 0;padding:0;max-height:32dvh;overflow:auto;border:1px solid #38536b;border-radius:10px;background:#0c1b2d}\n#bassBatchDialog #batchSongs li{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;gap:12px;padding:11px 12px;border-bottom:1px solid #284359;color:#eaf4fc}\n#bassBatchDialog #batchSongs li:last-child{border-bottom:0}\n#bassBatchDialog #batchSongs li span{min-width:0;overflow-wrap:anywhere}\n#bassBatchDialog .batch-detail{grid-column:1/-1;line-height:1.4;overflow-wrap:anywhere}\n#bassBatchDialog #batchSongs li strong{font-size:13px;text-align:right;color:#c4e7e5}\n#bassBatchDialog .batch-feedback{font:600 14px/1.45 system-ui,-apple-system,Arial,sans-serif;color:#bfe5ef;margin:10px 0}\n#bassBatchDialog .batch-feedback:empty{display:none}\n#bassBatchDialog .batch-actions{position:sticky;bottom:-18px;display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px;padding:12px 0 18px;background:#122335}\n@media(max-width:370px){#bassBatchDialog{padding:14px}#bassBatchDialog button{font-size:13px;min-height:60px}#bassBatchDialog .batch-actions{bottom:-14px;padding-bottom:14px}}\n";
     document.head.appendChild(css);
     dialog=document.createElement('dialog');
     dialog.id='bassBatchDialog';
     dialog.setAttribute('aria-labelledby','batchTitle');
-    dialog.innerHTML="<h2 id=\"batchTitle\">Batch ZIP analysis</h2>\n<p class=\"batch-description\">Process all songs automatically, one at a time. Each completed song is saved. You can pause after a set number if you prefer.</p>\n<div class=\"batch-file-card\">\n<label class=\"batch-label\" for=\"batchFile\">Audio or video ZIP</label>\n<div class=\"batch-file-row\"><button id=\"batchPick\" type=\"button\">Choose ZIP</button><span id=\"batchFileName\" class=\"batch-file-name\">No ZIP selected</span></div>\n<input id=\"batchFile\" class=\"batch-file-input\" type=\"file\" accept=\".zip,application/zip,application/x-zip-compressed\">\n<p id=\"batchArchive\" class=\"batch-archive\" role=\"status\" aria-live=\"polite\">Choose a ZIP containing music files.</p>\n</div>\n<div class=\"batch-size\"><label for=\"batchLimit\">Processing</label><select id=\"batchLimit\"><option value=\"all\" selected>Continuous (all songs)</option><option value=\"5\">Pause after 5</option><option value=\"10\">Pause after 10</option><option value=\"15\">Pause after 15</option><option value=\"20\">Pause after 20</option></select></div>\n<p id=\"batchCount\" class=\"batch-summary\" role=\"status\" aria-live=\"polite\">No songs loaded</p>\n<p id=\"batchTiming\" class=\"batch-feedback\" aria-live=\"polite\"></p>\n<p id=\"batchStatus\" class=\"batch-feedback\" role=\"status\" aria-live=\"polite\"></p>\n<ul id=\"batchSongs\" aria-label=\"Songs in this ZIP\"></ul>\n<p id=\"batchConnection\" class=\"batch-feedback\" role=\"status\" aria-live=\"polite\" hidden></p>\n<div class=\"batch-actions\">\n<button id=\"batchCheck\" type=\"button\">Check connection</button><button id=\"batchStart\" type=\"button\">Start batch</button>\n<button id=\"batchStop\" type=\"button\" disabled>Stop after song</button><button id=\"batchClose\" type=\"button\">Close</button>\n</div>";
+    dialog.innerHTML="<h2 id=\"batchTitle\">Batch ZIP analysis</h2>\n<p class=\"batch-description\">Process all songs automatically, one at a time. Each song is saved with its available results. Missing mute tracks can be resumed. You can pause after a set number if you prefer.</p>\n<div class=\"batch-file-card\">\n<label class=\"batch-label\" for=\"batchFile\">Audio or video ZIP</label>\n<div class=\"batch-file-row\"><button id=\"batchPick\" type=\"button\">Choose ZIP</button><span id=\"batchFileName\" class=\"batch-file-name\">No ZIP selected</span></div>\n<input id=\"batchFile\" class=\"batch-file-input\" type=\"file\" accept=\".zip,application/zip,application/x-zip-compressed\">\n<p id=\"batchArchive\" class=\"batch-archive\" role=\"status\" aria-live=\"polite\">Choose a ZIP containing music files.</p>\n</div>\n<div class=\"batch-size\"><label for=\"batchLimit\">Processing</label><select id=\"batchLimit\"><option value=\"all\" selected>Continuous (all songs)</option><option value=\"5\">Pause after 5</option><option value=\"10\">Pause after 10</option><option value=\"15\">Pause after 15</option><option value=\"20\">Pause after 20</option></select></div>\n<p id=\"batchCount\" class=\"batch-summary\" role=\"status\" aria-live=\"polite\">No songs loaded</p>\n<p id=\"batchTiming\" class=\"batch-feedback\" aria-live=\"polite\"></p>\n<p id=\"batchStatus\" class=\"batch-feedback\" role=\"status\" aria-live=\"polite\"></p>\n<ul id=\"batchSongs\" aria-label=\"Songs in this ZIP\"></ul>\n<p id=\"batchConnection\" class=\"batch-feedback\" role=\"status\" aria-live=\"polite\" hidden></p>\n<div class=\"batch-actions\">\n<button id=\"batchCheck\" type=\"button\">Check connection</button><button id=\"batchStart\" type=\"button\">Start batch</button>\n<button id=\"batchStop\" type=\"button\" disabled>Stop after song</button><button id=\"batchClose\" type=\"button\">Close</button>\n</div>";
     document.body.appendChild(dialog);
     $('batchPick').onclick=()=>{$('batchFile').click();};
     $('batchFile').onchange=e=>{const file=e.target.files?.[0];e.target.value='';if(file)void choose(file);};

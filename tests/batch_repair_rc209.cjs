@@ -27,7 +27,7 @@ function harness(opts={}){
   preparePaidRestart:async name=>{events.push(['restart',name]);held=held.filter(j=>j.name!==name);pending=null;return true;},
   load:async file=>{events.push(['load',file.name]);if(opts.load&&!await opts.load(file,api))return false;current=file.name;return true;},
   analyse:async()=>{events.push(['analyse',current]);if(opts.analyse)return opts.analyse(api);cache.add(current);return {count:10,partCount:1,bassStemReady:true};},
-  save:async title=>{events.push(['save',title]);if(opts.save)await opts.save(title,api);saved.add(title);return {noteCount:10};},
+  save:async title=>{events.push(['save',title]);if(opts.save)await opts.save(title,api);saved.add(title);return {noteCount:10,...opts.saveResult};},
   holdPending:name=>{if(!pending)return null;if(opts.holdFail)throw Error('Recovery storage full');const j={...pending,batchEntryName:name||pending.batchEntryName||pending.name};held=held.filter(h=>h.signature!==j.signature);held.push(structuredClone(j));pending=null;events.push(['hold',j.name]);return j;},
   activateHeld:sig=>{if(pending)return false;pending=structuredClone(held.find(j=>j.signature===sig));return !!pending;},
   removeHeld:sig=>{held=held.filter(j=>j.signature!==sig);},
@@ -42,7 +42,7 @@ function harness(opts={}){
   window:{BassDialog:{confirm:async msg=>{prompts.push(msg);return typeof opts.confirm==='function'?opts.confirm(msg,api):opts.confirm!==false;}},BassLibrary:{hasProject:async name=>saved.has(name),ensureBatchAccess:async()=>{if(opts.permissionFail)throw Error('Permission denied');}}}
  };
  vm.createContext(ctx);vm.runInContext(exposed,ctx);batch=ctx.window.BassBatch;api.batch=batch;batch.init(hooks);batch.forceDisplay();
- return {...api,batch,ctx};
+ return {...api,batch,ctx,get held(){return api.held;}};
 }
 const job=(name='A.mp3',extra={})=>({signature:name,name,parts:[{id:'original-'+name}],...extra});
 const statuses=h=>[...h.batch.entries()].map(i=>i.status);
@@ -103,5 +103,29 @@ test('Stop stops checks and leaves the recovery record',async()=>{const h=harnes
 test('Only complete projects reach the existing save function',async()=>{const h=harness({completeSong:async()=>false,sectionStatus:()=>({state:'pending'})});await h.batch.choose(zip(['A.mp3']));await h.batch.run();assert.equal(calls(h,'save').length,0)});
 test('Full app retains save checks, new polling bounds and no background batch sections',async()=>{
  for(const s of ["maxChecks:2,pollMs:500","await window.BassPiano.analyse({automatic:true})","saveBassStudioProject({batchName:name})",'rc206'])assert(html.includes(s),s);
+});
+test('Partial saves keep the warning and resume mutes without another bass job',async()=>{
+ const h=harness({saveResult:{mutesReady:false,warning:'Mute tracks pending'}}),library=h.ctx.window.BassLibrary;
+ let repairs=0;
+ library.batchProject=async name=>h.saved.has(name)?{ready:repairs===2}:null;
+ library.finishBatchProject=async(name,source)=>{
+   assert.equal((await source()).name,'A.mp3');
+   if(++repairs===1)throw Error('Previous upload has no job number');
+   return true;
+ };
+ const file=zip(['A.mp3']);await h.batch.choose(file);await h.batch.run();
+ assert.deepEqual(statuses(h),['Check mutes']);assert.equal(repairs,0);
+ assert.match(h.batch.entries()[0].reason,/Mute tracks pending/);
+ await h.batch.choose(file);await h.batch.run();
+ assert.deepEqual(statuses(h),['Check mutes']);assert.match(h.batch.entries()[0].reason,/no job number/);
+ await h.batch.run();assert.deepEqual(statuses(h),['Saved']);
+ await h.batch.choose(file);await h.batch.run();
+ assert.equal(repairs,2);assert.equal(calls(h,'analyse').length,1);assert.equal(calls(h,'save').length,1);
+});
+test('Recovered projects keep mute warnings and release the recovered bass job',async()=>{
+ const h=harness({held:[job()],saveResult:{mutesReady:false,warning:'Mute tracks pending'}});
+ await h.batch.choose(zip(['A.mp3']));await h.batch.run();
+ assert.deepEqual(statuses(h),['Check mutes']);assert.equal(h.held.length,0);
+ assert.equal(calls(h,'analyse').length,0);assert.match(h.batch.entries()[0].reason,/Mute tracks pending/);
 });
 (async()=>{for(const [name,fn]of tests){await fn();console.log('PASS '+name)}console.log('PASS '+tests.length+' batch repair scenarios. Mocked; no paid analysis.')})().catch(e=>{console.error(e);process.exitCode=1});

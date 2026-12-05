@@ -24,14 +24,14 @@ function zip(names){
   e.writeUInt32LE(dir.length,12);e.writeUInt32LE(offset,16);
   return new File([...local,dir,e],'short-worship.zip',{type:'application/zip',lastModified:41});
 }
-const dom=new Map(), saved=new Set(), confirmations=[], analysed=[];
+const storage=new Map(),dom=new Map(), saved=new Set(), confirmations=[], analysed=[];
 function get(id){
   if(!dom.has(id))dom.set(id,{value:id==='batchLimit'?'10':'',textContent:'',title:'',disabled:false,hidden:false,replaceChildren(){},append(){}});
   return dom.get(id);
 }
 const ctx={File,Blob,Response,DecompressionStream,TextDecoder,DataView,Uint8Array,Set,Map,Number,String,Date,JSON,Error,setTimeout,
   document:{getElementById:get,createElement:()=>({append(){}})},
-  localStorage:{getItem:()=>null,setItem:()=>{}},
+  localStorage:{getItem:key=>storage.get(key)??null,setItem:(key,value)=>storage.set(key,value)},
   window:{BassDialog:{confirm:async msg=>{confirmations.push(msg);return true;}},BassLibrary:{
     hasProject:async name=>saved.has(name),ensureBatchAccess:async()=>true
   }}

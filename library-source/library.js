@@ -348,15 +348,54 @@ window.BassLibrary=(()=>{
     await database();
     return true;
   }
-  async function hasProject(name){
+  async function batchProject(name, inspect=false){
     await ready;
     const filename=String(name).replace(/[\\/:*?"<>|]+/g,'_').trim().slice(0,100)+'.bassstudio';
-    if(folder){
-      if(!await permission(folder,'read'))throw Error('Reconnect your library folder before batch processing.');
-      try{await folder.getFileHandle(filename);return true;}
-      catch(e){if(e?.name==='NotFoundError')return false;throw e;}
+    const id=filename.toLocaleLowerCase(),dir=folder;
+    let row,meta;
+    if(dir){
+      if(!await permission(dir,'read'))throw Error('Reconnect your library folder before batch processing.');
+      let file;
+      try{file=await (await dir.getFileHandle(filename)).getFile();}
+      catch(e){if(e.name==='NotFoundError')return null;throw e;}
+      const cached=index[filename];
+      if(cached?.size===file.size&&cached.modified===file.lastModified)meta=cached;
+      row={...meta,dir,filename};
+    }else{
+      const record=await store('songs','readonly',s=>s.get(id));
+      if(!record)return null;
+      meta=record;
+      row={id,filename,audioId:record.audioId};
     }
-    return !!await store('songs','readonly',s=>s.get(filename.toLocaleLowerCase()));
+    return inspect?{row,ready:meta?.muteReady===true}:true;
+  }
+  const hasProject=async name=>!!await batchProject(name);
+  async function finishBatchProject(name,sourceFile,progress){
+    const found=await batchProject(name,true);
+    if(!found)throw Error('The saved project moved. Check your save folder.');
+    if(found.ready)return true;
+    const file=await rowFile(found.row),target=openedFiles.get(file);
+    const project=await readProject(file);
+    metadata(project,file);
+    if(project.analysis.bassBacking?.version===2&&window.BassBacking.canRestore(project.analysis.bassBacking,project.source.duration))return true;
+    // Only modify an older same-title project when the original audio matches exactly.
+    let source=await sourceFile();
+    const convertedName=source.name.replace(/\.[^.]*$/,'')+'_audio.wav';
+    if(project.source.name===convertedName)source=await hooks.batchPlaybackFile(source);
+    const encoded=project.source.audioBase64;
+    if(encoded.length!==4*Math.ceil(source.size/3))return false;
+    const chunk=3*1024*1024;
+    for(let pos=0;pos<source.size;pos+=chunk){
+      const bytes=new Uint8Array(await source.slice(pos,pos+chunk).arrayBuffer());
+      const part=atob(encoded.slice(pos/3*4,pos/3*4+4*Math.ceil(bytes.length/3)));
+      if(bytes.length!==part.length||bytes.some((v,i)=>v!==part.charCodeAt(i)))return false;
+    }
+    const result=await hooks.prepareLibraryBacking(project,()=>false,progress,true,true,true);
+    project.analysis.bassBacking=result.backing;
+    project.source.duration=result.backing.duration;
+    await save(project,null,target,{exact:true,maintenance:true});
+    await result.clearParts().catch(()=>{});
+    return true;
   }
   async function prepareSave(name){
     await ready;
@@ -1053,5 +1092,5 @@ window.BassLibrary=(()=>{
     if(!hooks.openPractice)throw Error('Reload the platform to open this part.');
     return !!await hooks.openPractice(file);
   }
-  return {init,show,projectPickerOptions,presentOpened(file){if(opening?.file===file)opening.present();else if(dialog?.open&&!opening&&openedFiles.has(file))dialog.close();},readProject,projectBlob,selectedFile,lastProject,targetFor:file=>openedFiles.get(file),prepareSave,save:(p,b,t)=>save(p,b,t).then(r=>r.location),saveAnalysisProject,saveMelodyProject,hasProject,ensureBatchAccess,errorText,chartProjects,chartProject,checkAudioImport,analysisSummary,openForAnalysis,practiceProjects,practiceProject,openPracticeSong};
+  return {init,show,projectPickerOptions,presentOpened(file){if(opening?.file===file)opening.present();else if(dialog?.open&&!opening&&openedFiles.has(file))dialog.close();},readProject,projectBlob,selectedFile,lastProject,targetFor:file=>openedFiles.get(file),prepareSave,save:(p,b,t)=>save(p,b,t).then(r=>r.location),saveAnalysisProject,saveMelodyProject,hasProject,batchProject,finishBatchProject,ensureBatchAccess,errorText,chartProjects,chartProject,checkAudioImport,analysisSummary,openForAnalysis,practiceProjects,practiceProject,openPracticeSong};
 })();
