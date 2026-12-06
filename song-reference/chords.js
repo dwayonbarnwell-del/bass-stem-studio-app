@@ -12,6 +12,7 @@ const normalize=v=>text(v).normalize('NFD').replace(/[\u0300-\u036f]/g,'').toLoc
 const safeUrl=url=>/^https:\/\/[^\s<>"']+$/i.test(text(url))?url:'';
 const original=new Map(initial.map(song=>[song.id,song]));
 const changes=new Map();
+const lessonCollection='Resimalex Music Academy';
 let directEntry=false;
 let selectedId=null,selected=null,dialog=null,debounce=null,visible=80,unsaved=false,busy=false,activeDb=null,ready=null,filter='all',sort='title',searchTerm='',view='list',chartImportBusy=false,bulkMode=false;
 const bulkSelected=new Set();
@@ -55,13 +56,18 @@ function pendingUpdates(song,base,prior,previousPending){
  }
  return pending;
 }
+function withLessonSections(sections, lessons){
+ const existing=Array.isArray(sections)?sections:[];
+ const urls=new Set(existing.map(section=>section.lesson?.url).filter(Boolean));
+ return [...existing,...lessons.filter(section=>!urls.has(section.lesson.url)).map(clone)];
+}
 function currentSong(id){
  const base=original.get(id),override=changes.get(id);
  if(!base){if(!override?.song)return null;const local=clone(override.song);local.hidden=!!override.hidden;return local;}
  const song=clone(base),saved=override?.song;
  if(saved){
   Object.assign(song,clone(saved));
-  const prior=override.referenceBase||base.previousReference||base.previousImport||null;
+  let prior=override.referenceBase||base.previousReference||base.previousImport||null;
   for(const field of ['title','artist','key','sections','notes','source']){
    const unchanged=prior&&sameValue(referenceField(saved,field),referenceField(prior,field));
    if(unchanged||!(field in saved)){
@@ -70,9 +76,19 @@ function currentSong(id){
     else delete song[field];
    }
   }
+  if(base.collections?.includes(lessonCollection)){
+   song.aliases=[...new Set([...(base.aliases||[]),...(saved.aliases||[])])];
+   // Older saves may contain a personal arrangement. Add the new lessons alongside it once.
+   // A later save carries the collection, including when its owner deliberately removed a lesson.
+   if(!saved.collections?.includes(lessonCollection)){
+    const lessons=base.sections.filter(section=>section.lesson);
+    song.sections=withLessonSections(song.sections,lessons);
+    if(prior)prior={...prior,sections:withLessonSections(prior.sections,lessons)};
+   }
+  }
   // History and catalogue provenance always come from the current release.
   // These fields are not editable in the song form.
-  for(const field of ['previousReference','previousImport','documentImport','catalogue_sources','otherSources','year','collections']){
+  for(const field of ['previousReference','previousImport','documentImport','catalogue_sources','otherSources','year','collections','lessonArtist']){
    if(field in base)song[field]=clone(base[field]);else delete song[field];
   }
   song._referenceUpdate=pendingUpdates(song,base,prior,override.referencePending);
@@ -99,11 +115,15 @@ function hasSections(song){return Array.isArray(song?.sections)&&song.sections.s
 function summary(song){const user=Array.isArray(song.notes?.lines)&&song.notes.lines.some(v=>text(v).trim());const arr=Array.isArray(song.sections)?song.sections:[];const publisher=arr.some(r=>['publisher','public-domain'].includes(r.source));const blog=arr.some(r=>r.source==='blog');const open=arr.some(r=>['open','cc0'].includes(r.source));const community=arr.some(r=>r.source==='community');return {user,publisher,blog,open,community,source:publisher||blog||open||community,has:hasSections(song)};}
 function savedChart(song){return (song.sections||[]).some(s=>s.source==='saved-project');}
 function bookChart(song){return (song.sections||[]).some(s=>s.source==='user-supplied-book');}
-function captionText(song){const v=summary(song);if(v.has&&v.community&&song.source?.arrangementType==='simplified-practice')return 'Simplified practice progression'+(song.source?.keyUnconfirmed&&!effectiveKey(song)?' · key not confirmed':' · check recording');if(v.has&&song.source?.keyUnconfirmed&&!effectiveKey(song)&&(song.sections||[]).some(s=>s.letterChords))return 'Letter chords · key not confirmed';return !v.has?(v.user?'Original notes · needs progression':'Needs progression'):v.open?'Openly licensed reference · check version':v.publisher?'Publisher or hymn reference · check version':v.blog?'Blog progression · check recording':v.community?(/psalmnote/i.test(song.source?.name||song.source?.url||'')?'Psalmnote reference · check version':'Community chart reference · check version'):savedChart(song)?'Draft from saved analysis · check chords':bookChart(song)?'Songbook numbers · check recording':'My progression · not checked';}
+function captionText(song){const v=summary(song);if(v.has&&song.source?.name===lessonCollection)return 'Resimalex Music Academy lesson';if(v.has&&v.community&&song.source?.arrangementType==='simplified-practice')return 'Simplified practice progression'+(song.source?.keyUnconfirmed&&!effectiveKey(song)?' · key not confirmed':' · check recording');if(v.has&&song.source?.keyUnconfirmed&&!effectiveKey(song)&&(song.sections||[]).some(s=>s.letterChords))return 'Letter chords · key not confirmed';return !v.has?(v.user?'Original notes · needs progression':'Needs progression'):v.open?'Openly licensed reference · check version':v.publisher?'Publisher or hymn reference · check version':v.blog?'Blog progression · check recording':v.community?(/psalmnote/i.test(song.source?.name||song.source?.url||'')?'Psalmnote reference · check version':'Community chart reference · check version'):savedChart(song)?'Draft from saved analysis · check chords':bookChart(song)?'Songbook numbers · check recording':'My progression · not checked';}
 function isHymnOrClassic(song){return song.category==='Public-domain hymn'||song.category==='Worship classics'||(song.collections||[]).some(c=>['Public-domain hymns','Christmas carols','Worship classics'].includes(c));}
 function isPersonalSong(song){return summary(song).user||/^My /i.test(text(song.category))||song.category==='Saved project charts'||(song.collections||[]).some(c=>['Saved project charts','My songbook'].includes(c))||(song.sections||[]).some(s=>['saved-project','user-supplied-book','edited'].includes(s.source));}
 function isGospelOrWorship(song){return !isHymnOrClassic(song)&&(/gospel|christian|worship|praise/i.test(text(song.category))||(song.collections||[]).some(c=>/gospel|christian|worship/i.test(c)));}
-function fits(song){const q=normalize(searchTerm);if(q&&!normalize([song.title,song.artist,song.category,song.notes?.heading,(song.aliases||[]).join(' '),(song.collections||[]).join(' ')].join(' ')).includes(q))return false;if(filter==='removed')return !!song.hidden;if(song.hidden)return false;const meta=summary(song);if(filter==='worship'&&!isGospelOrWorship(song))return false;if(filter==='traditional'&&!isHymnOrClassic(song))return false;if(filter==='personal'&&!isPersonalSong(song))return false;if(filter==='favourites'&&!song.favourite)return false;if(filter==='saved'&&!song.collections?.includes('Saved project charts'))return false;if(filter==='songbook'&&!song.collections?.includes('My songbook'))return false;if(filter==='progressions'&&!meta.has)return false;if(filter==='notes'&&!meta.user)return false;if(filter==='missing'&&meta.has)return false;if(filter==='sourced'&&!meta.source)return false;if(filter==='ccli'&&!song.collections?.includes('CCLI Top 100 worship'))return false;if(filter==='nigerian'&&!song.collections?.includes('Nigerian worship essentials')&&!song.collections?.includes('Additional Nigerian worship')&&!String(song.category).startsWith('Nigerian'))return false;if(filter==='recent'&&!song.collections?.includes('Added '+window.BassSongReferenceData?.version))return false;if(filter==='modern'&&!song.collections?.some(c=>['Modern Christian songs 2000–2026','Modern Christian songs 2002–2026','Christian chart songs 1999–2026'].includes(c)))return false;if(filter==='classics'&&!song.collections?.includes('Worship classics'))return false;if(filter==='hymns'&&song.category!=='Public-domain hymn'&&!song.collections?.includes('Public-domain hymns'))return false;return true;}
+function preferLesson(){
+ const q=normalize(searchTerm);
+ return filter==='resimalex'||Boolean(q&&'resimalex music academy'.startsWith(q));
+}
+function fits(song){const q=normalize(searchTerm);if(q&&!normalize([song.title,song.artist,song.lessonArtist,song.category,song.notes?.heading,(song.aliases||[]).join(' '),(song.collections||[]).join(' ')].join(' ')).includes(q))return false;if(filter==='removed')return !!song.hidden;if(song.hidden)return false;if(filter==='resimalex'&&!song.collections?.includes(lessonCollection))return false;const meta=summary(song);if(filter==='worship'&&!isGospelOrWorship(song))return false;if(filter==='traditional'&&!isHymnOrClassic(song))return false;if(filter==='personal'&&!isPersonalSong(song))return false;if(filter==='favourites'&&!song.favourite)return false;if(filter==='saved'&&!song.collections?.includes('Saved project charts'))return false;if(filter==='songbook'&&!song.collections?.includes('My songbook'))return false;if(filter==='progressions'&&!meta.has)return false;if(filter==='notes'&&!meta.user)return false;if(filter==='missing'&&meta.has)return false;if(filter==='sourced'&&!meta.source)return false;if(filter==='ccli'&&!song.collections?.includes('CCLI Top 100 worship'))return false;if(filter==='nigerian'&&!song.collections?.includes('Nigerian worship essentials')&&!song.collections?.includes('Additional Nigerian worship')&&!String(song.category).startsWith('Nigerian'))return false;if(filter==='recent'&&!song.collections?.includes('Added '+window.BassSongReferenceData?.version))return false;if(filter==='modern'&&!song.collections?.some(c=>['Modern Christian songs 2000–2026','Modern Christian songs 2002–2026','Christian chart songs 1999–2026'].includes(c)))return false;if(filter==='classics'&&!song.collections?.includes('Worship classics'))return false;if(filter==='hymns'&&song.category!=='Public-domain hymn'&&!song.collections?.includes('Public-domain hymns'))return false;return true;}
 function listSorted(){return (filter==='removed'?songCandidates():everySong()).filter(fits).sort((a,b)=>sort==='artist'?(text(a.artist).localeCompare(text(b.artist),'en')||text(a.title).localeCompare(text(b.title),'en')):text(a.title).localeCompare(text(b.title),'en'));}
 function updateCount(){const c=$('bsRefCount');if(!c)return;const songs=everySong(),p=songs.filter(hasSections).length,removed=songCandidates().filter(s=>s.hidden).length;c.textContent=songs.length+' songs · '+p+' with progressions · '+(songs.length-p)+' need progressions'+(removed?' · '+removed+' removed':'')+' · Offline';}
 
@@ -122,7 +142,7 @@ function updateBulkControls(){
  $('bsRefPurgeSelected').hidden=!restore;
 }
 function renderList(){
- const found=listSorted(),root=$('bsRefSongs'),offset=root.scrollTop||0;
+ const found=listSorted(),root=$('bsRefSongs'),offset=root.scrollTop||0,showLesson=preferLesson();
  root.replaceChildren();
  root.dataset.selecting=String(bulkMode);
  for(const song of found.slice(0,visible)){
@@ -142,7 +162,8 @@ function renderList(){
    };
   }else b.onclick=()=>void selectSong(song.id);
   b.append(name,desc);
-  const section=(song.sections||[]).find(r=>text(r.chords).trim());
+  const parts=song.sections||[];
+  const section=(showLesson&&parts.find(part=>part.lesson&&text(part.chords).trim()))||parts.find(part=>text(part.chords).trim());
   if(section){const preview=node('small','bs-ref-preview',text(section.part)+': '+text(section.chords).replace(/\s+/g,' ').slice(0,70));b.append(preview);}
   if(song.favourite)b.append(node('span','bs-ref-heart','♥'));
   root.append(b);
@@ -221,7 +242,11 @@ function newSection(part='',chords='',letterChords='',originalData=null){
  const rem=button('Remove');rem.className='bs-ref-tiny';rem.onclick=()=>{row.remove();markUnsaved();};
  const touch=()=>{row.dataset.modified='true';markUnsaved();};for(const control of [partInput,chordArea,cueArea])control.addEventListener('input',touch);
  row.append(field('Section',partInput),field('Numbers',chordArea),rem,cueField);
- if(letterChords){const key=text(originalData?.sourceKey),label='Original chord names'+(key?' (key '+key+')':'')+': ';row.append(node('small','bs-ref-letter-reference',label+letterChords));}
+ if(letterChords){
+  const practiceKey=originalData?.lesson?.practiceKey,key=text(originalData?.sourceKey);
+  const label=practiceKey?'Lesson example in '+practiceKey:'Original chord names'+(key?' (key '+key+')':'');
+  row.append(node('small','bs-ref-letter-reference',label+': '+letterChords));
+ }
  return row;
 }
 function readOnlyReference(parent,reference){
@@ -269,6 +294,11 @@ function keepSavedReference(){if(!selected)return;selected._referenceUpdate={};m
 function setFavourite(fav){const el=$('bsRefFavourite');el.setAttribute('aria-pressed',String(!!fav));el.textContent=fav?'♥ Favourite':'♡ Add to favourites';}
 function recognisedChordNumbers(chords,keyValue,partName=''){const raw=text(keyValue),split=raw.match(/^\s*([A-G][#b]?)\s*\/\s*([A-G][#b]?)(?=\s|$)/),single=raw.match(/^\s*([A-G][#b]?)(?=\s|$|\()/);if(/\bminor\b/i.test(raw))return null;const tonicName=split?(/\b(?:Verse|Chorus)\s*2\b|Bridge/i.test(partName)?split[2]:split[1]):single?.[1];const semis={C:0,D:2,E:4,F:5,G:7,A:9,B:11},scale={0:'1',1:'b2',2:'2',3:'b3',4:'3',5:'4',6:'#4',7:'5',8:'b6',9:'6',10:'b7',11:'7'};const pc=name=>{const m=/^([A-G])([#b]?)$/.exec(name||'');return m?(semis[m[1]]+(m[2]==='#'?1:m[2]==='b'?-1:0)+12)%12:null;};const tonic=pc(tonicName);if(tonic===null)return null;let hits=0;const tokens=text(chords).split(/(\s+|[|,·])/).map(token=>{if(!token.trim()||/^[|,·]$/.test(token))return token;const m=/^([A-G][#b]?)(m7sus|m7b5|maj13|maj11|maj9|maj7|m13|m11|m9|m7|m6|m|sus2|sus4|sus|add2|add9|dim7|dim|aug|7|9|11|13|6|2|5|M7|)?(?:\/([A-G][#b]?))?$/.exec(token);if(!m)return null;const root=pc(m[1]),bass=m[3]?pc(m[3]):null;if(root===null||(m[3]&&bass===null))return null;hits++;const suffix={7:'(7)',2:'(2)',5:'(5)',6:'(6)',9:'(9)',11:'(11)',13:'(13)',M7:'maj7'}[m[2]]||m[2]||'';return scale[(root-tonic+12)%12]+suffix+(bass===null?'':'/'+scale[(bass-tonic+12)%12]);});return !hits||tokens.includes(null)?null:tokens.join('');}
 
+function addChartLink(parent,label,url){
+ const href=safeUrl(url);if(!href)return;
+ const a=node('a','bs-ref-sheet-link',label);
+ a.href=href;a.target='_blank';a.rel='noopener noreferrer';parent.append(a);
+}
 /* RC217: viewing a progression is separate from editing it. */
 function renderOverview(song){
  const heading=$('bsRefOverviewTitle');heading.textContent=text(song.title||'Untitled song');
@@ -276,7 +306,10 @@ function renderOverview(song){
  $('bsRefOverviewMeta').textContent=[artist,key?'Key: '+key:'',Number.isInteger(year)&&year>=1900&&year<=2100?String(year):''].filter(Boolean).join(' · ');
  $('bsRefOverviewStatus').textContent=captionText(song);
  const grid=$('bsRefOverviewSections');grid.replaceChildren();
- for(const part of (Array.isArray(song.sections)?song.sections:[])){
+ const parts=Array.isArray(song.sections)?song.sections:[];
+ const ordered=preferLesson()&&parts.some(part=>part.lesson)
+  ?[...parts.filter(part=>part.lesson),...parts.filter(part=>!part.lesson)]:parts;
+ for(const part of ordered){
   const cue=text(part.cue).trim(),raw=text(part.chords).trim();
   if(!cue&&!raw)continue;
   const box=node('article','bs-ref-sheet-section');
@@ -289,6 +322,16 @@ function renderOverview(song){
   box.append(node('h4','bs-ref-sheet-part',name));
   if(cue)box.append(node('p','bs-ref-sheet-cue',cue));
   box.append(node('p','bs-ref-sheet-numbers'+(numbers?'':' bs-ref-sheet-missing'),numbers||'Numbers not yet added'));
+  if(part.lesson){
+   const lesson=part.lesson;
+   if(part.letterChords&&lesson.practiceKey)box.append(node('small','bs-ref-sheet-key bs-ref-lesson-line','Lesson example in '+lesson.practiceKey+': '+part.letterChords));
+   const credit=[lesson.title!==song.title?lesson.title:'',lesson.artist!==song.artist?lesson.artist:''].filter(Boolean).join(' · ');
+   if(credit)box.append(node('small','bs-ref-sheet-key',credit));
+   const links=node('div','bs-ref-lesson-links');
+   addChartLink(links,'Watch lesson',lesson.url);
+   addChartLink(links,lesson.otherLabel||'Second video',lesson.otherUrl);
+   if(links.children.length)box.append(links);
+  }
   const partKey=text(part.sourceKey).trim();
   if(partKey&&partKey!==key)box.append(node('small','bs-ref-sheet-key','Key: '+partKey));
   if(numbers.length>32||cue.length>62||name.length>32||numbers.includes('\n'))box.classList.add('bs-ref-sheet-wide');
@@ -300,10 +343,9 @@ function renderOverview(song){
  $('bsRefOverviewNotesBody').textContent=notes;
  const arrangement=$('bsRefOverviewArrangement');arrangement.textContent=text(song.source?.sectionNote).trim();arrangement.hidden=!arrangement.textContent;
  const sources=$('bsRefOverviewSources');sources.replaceChildren();
- function link(label,url){const href=safeUrl(url);if(!href)return;const a=node('a','bs-ref-sheet-link',label);a.href=href;a.target='_blank';a.rel='noopener noreferrer';sources.append(a);}
- link('Source',song.source?.url);
- if(song.source?.chartUrl!==song.source?.url)link('Original chart',song.source?.chartUrl);
- link('Licence',song.source?.licenceUrl);
+ if(!parts.some(part=>part.lesson?.url&&part.lesson.url===song.source?.url))addChartLink(sources,'Source',song.source?.url);
+ if(song.source?.chartUrl!==song.source?.url)addChartLink(sources,'Original chart',song.source?.chartUrl);
+ addChartLink(sources,'Licence',song.source?.licenceUrl);
  sources.hidden=!sources.children.length;
 }
 function setView(next){
@@ -677,7 +719,7 @@ async function importSongbookPack(data){
 
 async function importBackup(file){if(!file)return;try{if(file.size>10*1024*1024)throw Error('Backup exceeds 10 MB.');const data=JSON.parse(await file.text());if(data?.format==='BassStemSongChordPack'){await importSongbookPack(data);return;}if(data?.format!=='BassStemSongReferences'||!Array.isArray(data.changes))throw Error('This is not a Bass Stem song chords backup.');if(data.changes.length>5000)throw Error('Too many records in backup.');const valid=data.changes.filter(row=>Number.isInteger(row?.id)&&row?.song&&row.song.id===row.id&&typeof row.song.title==='string'&&row.song.title.length<300&&Array.isArray(row.song.sections)&&row.song.sections.length<=100);if(valid.length!==data.changes.length)throw Error('The backup has unsupported song data.');if(!confirm('Restore '+valid.length+' saved edits? Entries with the same song will be replaced. The original built-in catalogue will remain available.'))return;for(const row of valid){await putSaved(row);changes.set(row.id,row);}renderList();if(selectedId!==null){const item=currentSong(selectedId);if(item){if(view==='edit')renderDetail(item);else if(view==='overview')renderOverview(item);}}status(valid.length+' saved edits restored.','success');}catch(e){status('Backup import failed: '+text(e.message||e),'error');}}
 function html(){return `<div class="bs-ref-header"><div><h2 id="bsRefHeading">Song Chords</h2></div><button class="bs-ref-button" id="bsRefClose" type="button">Close</button></div>
-<div id="bsRefToolbar" class="bs-ref-toolbar"><label class="bs-ref-field"><span>Search songs or artists</span><input type="search" id="bsRefSearch" autocomplete="off" placeholder="e.g. Sinach, Way Maker, Dunsin"></label><label class="bs-ref-field"><span>Category</span><select id="bsRefFilter"><option value="all">All songs</option><option value="worship">Gospel &amp; worship</option><option value="traditional">Hymns &amp; classics</option><option value="personal">My songs &amp; notes</option><option value="favourites">Favourites</option><option value="missing">Needs progression</option><option value="removed">Removed songs</option></select></label><label class="bs-ref-field"><span>Order</span><select id="bsRefSort"><option value="title">Song title (A to Z)</option><option value="artist">Artist (A to Z)</option></select></label></div>
+<div id="bsRefToolbar" class="bs-ref-toolbar"><label class="bs-ref-field"><span>Search songs or artists</span><input type="search" id="bsRefSearch" autocomplete="off" placeholder="e.g. Sinach, Way Maker, Dunsin"></label><label class="bs-ref-field"><span>Category</span><select id="bsRefFilter"><option value="all">All songs</option><option value="resimalex">Resimalex lessons</option><option value="worship">Gospel &amp; worship</option><option value="traditional">Hymns &amp; classics</option><option value="personal">My songs &amp; notes</option><option value="favourites">Favourites</option><option value="missing">Needs progression</option><option value="removed">Removed songs</option></select></label><label class="bs-ref-field"><span>Order</span><select id="bsRefSort"><option value="title">Song title (A to Z)</option><option value="artist">Artist (A to Z)</option></select></label></div>
 <p class="bs-ref-muted" id="bsRefCount"></p><div id="bsRefManageBar" class="bs-ref-manage-bar"><button class="bs-ref-button" type="button" id="bsRefToggleBulk" aria-pressed="false">Select songs</button><span id="bsRefBulkCount" class="bs-ref-muted" role="status">0 selected</span></div>
 <div id="bsRefBulkActions" class="bs-ref-bulk-actions" hidden><button class="bs-ref-button" id="bsRefSelectMatching" type="button">Select all matching</button><button class="bs-ref-button" id="bsRefClearSelected" type="button">Clear selection</button><button class="bs-ref-button bs-ref-remove" id="bsRefRemoveSelected" type="button">Remove selected</button><button class="bs-ref-button" id="bsRefRestoreSelected" type="button" hidden>Restore selected</button><button class="bs-ref-button bs-ref-delete" id="bsRefPurgeSelected" type="button" hidden>Delete permanently</button></div>
 <div class="bs-ref-layout"><section id="bsRefListPane" class="bs-ref-list-pane" aria-label="Search results"><p class="bs-ref-muted" id="bsRefMatches"></p><div id="bsRefSongs"></div><button class="bs-ref-button" type="button" id="bsRefMore" hidden>Show more</button></section>

@@ -96,6 +96,8 @@
 #bsChordLibraryDialog .bs-ref-sheet-empty{grid-column:1/-1;margin:8px 0;padding:12px;border:1px solid #456578;border-radius:8px;color:#c8d8e4}
 #bsChordLibraryDialog .bs-ref-sheet-arrangement{margin:10px 0;white-space:pre-wrap;font:600 13px/1.4 system-ui,sans-serif;color:#c1d7e6}
 #bsChordLibraryDialog .bs-ref-sheet-sources{display:flex;flex-wrap:wrap;gap:12px;margin:11px 0 2px}
+#bsChordLibraryDialog .bs-ref-lesson-line, #bsChordLibraryDialog .bs-ref-letter-reference{white-space:pre-line}
+#bsChordLibraryDialog .bs-ref-lesson-links{display:flex;flex-wrap:wrap;gap:4px 12px;margin-top:6px}
 #bsChordLibraryDialog .bs-ref-sheet-link{font:700 12px/1.35 system-ui,sans-serif;color:#8ee8ff}
 #bsChordLibraryDialog #bsRefOverviewNotes{max-width:950px}
 @media(min-width:760px){
