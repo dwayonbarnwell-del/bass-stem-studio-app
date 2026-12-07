@@ -80,8 +80,8 @@ changes.set(old.id, { song: old, favourite: true, referenceBase: prior });
 assert.equal(currentSong(old.id).sections.length, old.sections.length + 1);
 
 const html = read('index.html'), worker = read('sw.js');
-const assets = ['./song-reference/data.js?v=rc282','./song-reference/resimalex.js?v=rc437','./song-reference/chords.js?v=rc437'];
+const assets = ['./song-reference/data.js?v=rc282','./song-reference/resimalex.js?v=rc437',html.match(/src="(\.\/song-reference\/chords\.js\?v=rc\d+)"/)[1]];
 assert.ok(assets.every(asset => html.includes(asset) && worker.includes(asset)));
 assert.ok(html.indexOf(assets[0]) < html.indexOf(assets[1]) && html.indexOf(assets[1]) < html.indexOf(assets[2]));
-assert.ok(worker.includes('./song-reference/chords.css?v=rc437'));
+assert.ok(worker.includes(html.match(/href="(\.\/song-reference\/chords\.css\?v=rc\d+)"/)[1]));
 console.log('PASS: 62 songs, 67 verified lesson rows, preserved references and device edits, source search and offline assets.');

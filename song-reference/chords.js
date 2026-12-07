@@ -92,6 +92,7 @@ function currentSong(id){
    if(field in base)song[field]=clone(base[field]);else delete song[field];
   }
   song._referenceUpdate=pendingUpdates(song,base,prior,override.referencePending);
+  window.BassSongArrangements?.updateSaved(song,saved);
  }
  song.id=id;
  song.favourite=!!override?.favourite;
@@ -320,8 +321,15 @@ function renderOverview(song){
    if(converted)numbers=converted;
   }
   box.append(node('h4','bs-ref-sheet-part',name));
-  if(cue)box.append(node('p','bs-ref-sheet-cue',cue));
-  box.append(node('p','bs-ref-sheet-numbers'+(numbers?'':' bs-ref-sheet-missing'),numbers||'Numbers not yet added'));
+  const cues=cue.split('\n'),lines=numbers.split('\n');
+  if(part.pairedCues&&cue&&numbers&&cues.length===lines.length){
+   const pairs=node('dl','bs-ref-sheet-pairs');
+   cues.forEach((label,i)=>pairs.append(node('dt','bs-ref-sheet-cue',label),node('dd','bs-ref-sheet-numbers',lines[i])));
+   box.append(pairs);
+  }else{
+   if(cue)box.append(node('p','bs-ref-sheet-cue',cue));
+   box.append(node('p','bs-ref-sheet-numbers'+(numbers?'':' bs-ref-sheet-missing'),numbers||'Numbers not yet added'));
+  }
   if(part.lesson){
    const lesson=part.lesson;
    if(part.letterChords&&lesson.practiceKey)box.append(node('small','bs-ref-sheet-key bs-ref-lesson-line','Lesson example in '+lesson.practiceKey+': '+part.letterChords));
