@@ -13925,7 +13925,7 @@ html body :is(#phrasePanel,#rehearsalPhrases)>select[aria-label="Phrase labels"]
       <div class="song-context-strip" aria-label="Detected song scale and tempo">
         <div class="song-context-pill" id="songScaleWrap" title="Detected song scale. Select another key to transpose the rehearsal audio and notes.">
           <span>Scale</span>
-          <select id="scaleSelect" aria-label="Song key / transpose" disabled><option value="">—</option></select>
+          <select id="scaleSelect" aria-label="Song key, correction and transpose" disabled><option value="">—</option></select>
           <strong id="songScale" hidden>—</strong>
         </div>
 
@@ -14142,6 +14142,19 @@ html body :is(#phrasePanel,#rehearsalPhrases)>select[aria-label="Phrase labels"]
       </div>
 
       <p id="analysisToolsMessage" role="status" hidden></p>
+      <dialog id="correctKeyDialog" class="analysis-edit-dialog" aria-labelledby="correctKeyTitle">
+        <form id="correctKeyForm">
+          <h2 id="correctKeyTitle">Correct song key</h2>
+          <p id="correctKeyHelp">Set the original key for the whole song. Playback pitch stays the same.</p>
+          <label>Original key<select id="originalKeyRoot"></select></label>
+          <label>Scale<select id="originalKeyMode"><option value="major">Major</option><option value="minor">Minor</option></select></label>
+          <div class="tools-grid">
+            <button type="button" id="cancelKeyCorrection">Cancel</button>
+            <button type="submit" class="good">Save key</button>
+            <button type="button" id="automaticKey" class="tools-wide" hidden>Use automatic key</button>
+          </div>
+        </form>
+      </dialog>
       <dialog id="repeatSectionDialog" class="analysis-edit-dialog" aria-labelledby="repeatSectionTitle">
         <b id="repeatSectionTitle">Repeat sections</b>
         <div class="repeat-body">
@@ -16064,6 +16077,7 @@ window.BassBatch = (() => {
 </dialog>
 
 <dialog id="pianoEditor" aria-labelledby="pianoEditTitle"><h2 id="pianoEditTitle">Correct melody note</h2><label>Note<select id="pianoPitch"></select></label><label>Start (seconds)<input id="pianoStart" type="number" min="0" step="0.01"></label><label>End (seconds)<input id="pianoEnd" type="number" min="0" step="0.01"></label><p id="pianoEditError" role="alert"></p><div class="piano-edit-actions"><button id="pianoSaveNote" type="button">Save note</button> <button id="pianoDelete" type="button">Delete note</button> <button id="pianoUndo" type="button" disabled>Undo last change</button> <button id="pianoCloseNote" type="button">Close</button></div></dialog>
+<script src="./chord-source/key-detection.js?v=rc440"></script>
 <script src="./chord-source/recovery.js?v=rc434"></script>
 <script src="./ear-source/bass-register-rc292.js?v=rc365"></script>
 <script src="./ear-source/fingered-bass-rc346.js?v=rc366"></script>
@@ -16124,7 +16138,7 @@ window.BassBatch = (() => {
 <script>
 (() => {
   'use strict';
-  const APP_VERSION='RC439';
+  const APP_VERSION='RC440';
   // Compatibility for previously saved loop projects; loop sharing has been removed.
   function validLegacySharedLoop(project){
     const r=project?.sharedLoop;
@@ -16273,6 +16287,7 @@ window.BassBatch = (() => {
   }
   function renderAnalysisHistory(){updateAnalysisToolsState();}
   function refreshEditedAnalysis(){
+    keyPlanCache=null;
     analysedBassNotes=notes.map(n=>({...n}));offlineAnalysisReady=notes.length>0;
     bassPositionPlanCache=null;practiceRegisterCache=null;rebuildSimpleTimeline._sig='';
     updateSectionKey(currentTime());drawAll();updateProjectButtons();renderAnalysisHistory();
@@ -16283,7 +16298,7 @@ window.BassBatch = (() => {
     if(s.melody)window.BassPiano?.restore(s.melody);
     detectedBaseScale=copyAnalysis(s.scale||null);detectedScaleContext=copyAnalysis(s.scale||null);
     keyCorrections=copyAnalysis(s.keyCorrections||[]);manualCorrections=copyAnalysis(s.corrections||[]);
-    audioKeySections=copyAnalysis(s.keySections||[]);audioKeyReady=!!s.keyReady;audioKeyBuffer=audioKeyReady?buffer:null;
+    restoreKeyEvidence(s.keySections,s.keyReady);
     detectedTempoBpm=s.tempo;detectedBeatTimes=(s.beats||[]).slice();detectedBeatsPerBar=s.meter||4;
     detectedDownbeatPhase=s.phase||0;beatGridConfidence=s.beatConfidence??null;
     refreshPlaybackTempoCard();
@@ -16820,12 +16835,13 @@ window.BassBatch = (() => {
       const audioBase64=sourceEncoding||await fileToBase64(activeAudioFile);
       if(session!==songSession)return;
       sourceEncoding=audioBase64;
+      const baseKey=originalSongKey();
       const sorted=notes.slice().sort((a,b)=>a.start-b.start);
       const savedNotes=sorted.map((n,i)=>({
         no:i+1,
         midi:Math.round(Number(n.midi)),
         note:midiName(Number(n.midi)),
-        scaleNumber:scaleDegreeLabel(Number(n.midi)+transposeSemitones)||n.scaleNumber||null,
+        scaleNumber:scaleDegreeLabel(Number(n.midi)+transposeSemitones,songViewScaleAt(n.start))||n.scaleNumber||null,
         start:Number(n.start),
         end:Number(n.end),
         duration:Math.max(0,Number(n.end)-Number(n.start)),
@@ -16856,9 +16872,10 @@ window.BassBatch = (() => {
         analysis:{
           ready:true,rehearsalPhrases:copyAnalysis(savedRehearsalPhrases),melody:window.BassPiano?.exportData(),structure:copyAnalysis(songStructure),bassBacking:window.BassBacking?.exportData()||importedProjectFields?.savedBacking||null,
           history:analysisHistory,manualCorrections,keyCorrections,
-          keySections:audioKeySections,keyReady:audioKeyReady,baseScale:detectedBaseScale,
+          keySections:audioKeySections,keyReady:audioKeyReady,baseScale:baseKey,
+          keyDetectionVersion:1,keyPrior:detectedBaseScale?.scaleText||'',
           noteCount:savedNotes.length,
-          scale:String(detectedBaseScale?.scaleText||detectedScaleContext?.scaleText||'—'),
+          scale:String(baseKey?.scaleText||'—'),
           tempoBpm:currentTempoBpm(),
           displayMode:noteDisplayMode,
           numberingConvention,
@@ -17064,7 +17081,7 @@ window.BassBatch = (() => {
       analysisHistory=(Array.isArray(project.analysis.history)?project.analysis.history:[]).slice(-5);
       manualCorrections=Array.isArray(project.analysis.manualCorrections)?project.analysis.manualCorrections:[];
       keyCorrections=Array.isArray(project.analysis.keyCorrections)?project.analysis.keyCorrections:[];
-      if(Array.isArray(project.analysis.keySections)&&project.analysis.keyReady){audioKeySections=project.analysis.keySections;audioKeyReady=true;audioKeyBuffer=buffer;}
+      restoreKeyEvidence(project.analysis.keySections,project.analysis.keyReady);
       renderAnalysisHistory();
       window.BassPiano.restore(project.analysis.melody);
       noteDisplayMode=project.analysis.displayMode==='numbers'?'numbers':'notes';refreshNoteNumberToggle();
@@ -17091,7 +17108,12 @@ window.BassBatch = (() => {
             currentScaleContext.scaleText=scaleTextFor(currentScaleContext.rootPc,currentScaleContext.mode);
             populateScaleSelect(currentScaleContext);if(songScale)songScale.textContent=currentScaleContext.scaleText;
           }
-        }else if(project.settings.selectedScale)selectScaleByText(String(project.settings.selectedScale));
+        }else if(project.settings.selectedScale&&savedScale){
+          // Older projects store a target key rather than an explicit semitone shift.
+          const legacyTarget=parseSongScaleContext(project.settings.selectedScale);
+          if(legacyTarget?.mode===savedScale.mode)transposeSemitones=signedTranspose(savedScale.rootPc,legacyTarget.rootPc);
+          updateSectionKey(0);
+        }
         const savedStringCount=Number(project.settings.bassStringCount);
         if([4,5,6].includes(savedStringCount))setBassStringCount(savedStringCount,false);
         bassPracticeMuted=!!project.settings.bassMuted && noBassReady;
@@ -19463,7 +19485,7 @@ window.BassBatch = (() => {
     return `${r.n} ${short}`;
   }
   function signedTranspose(fromPc,toPc){let d=(toPc-fromPc+12)%12;if(d>6)d-=12;return d;}
-  function scoreAudioKey(chroma){
+  function scoreAudioKey(chroma,all=false){
     const profiles=[
       {mode:'major',values:[6.35,2.23,3.48,2.33,4.38,4.09,2.52,5.19,2.39,3.66,2.29,2.88]},
       {mode:'minor',values:[6.33,2.68,3.52,5.38,2.60,3.53,2.54,4.75,3.98,2.69,3.34,3.17]}
@@ -19482,7 +19504,7 @@ window.BassBatch = (() => {
       }
     }
     candidates.sort((a,b)=>b.score-a.score);
-    return {...candidates[0],margin:candidates[0].score-candidates[1].score};
+    return all?candidates:{...candidates[0],margin:candidates[0].score-candidates[1].score};
   }
 
   async function analyseAudioKeySections(audio,isCurrent=()=>true){
@@ -19532,21 +19554,33 @@ window.BassBatch = (() => {
       while(right<accepted.length&&!accepted[right])right++;
       if(left>=0&&right<accepted.length&&same(accepted[left],accepted[right])&&same(raw[i],accepted[left]))accepted[i]=raw[i];
     }
-    return accepted.map((key,i)=>({start:i*30,end:Math.min(audio.duration,(i+1)*30),scale:key?scaleTextFor(key.rootPc,key.mode):'',score:key?.score||0}));
+    return accepted.map((key,i)=>({start:i*30,end:Math.min(audio.duration,(i+1)*30),
+      scale:key?scaleTextFor(key.rootPc,key.mode):'',score:key?.score||0,
+      frames:blocks[i].frames,chroma:Array.from(blocks[i].chroma,x=>x/Math.max(1,blocks[i].frames))}));
+  }
+
+  function restoreKeyEvidence(windows,ready){
+    // Older saves have section labels only. Recheck the local pitch distribution on opening.
+    audioKeyRun++;keyPlanCache=null;
+    audioKeySections=ready&&Array.isArray(windows)?copyAnalysis(windows):[];
+    audioKeyReady=audioKeySections.length>0&&audioKeySections.every(s=>
+      Array.isArray(s.chroma)&&s.chroma.length===12&&Number.isFinite(s.frames));
+    audioKeyBuffer=audioKeyReady?buffer:null;
   }
 
   function ensureSongKeyAnalysis(){
     if(!buffer||buffer===audioKeyBuffer)return;
     const audio=buffer,run=++audioKeyRun;
-    audioKeyBuffer=audio;audioKeySections=[];audioKeyReady=false;
+    audioKeyBuffer=audio;audioKeyReady=false;
     analyseAudioKeySections(audio,()=>buffer===audio&&run===audioKeyRun).then(sections=>{
       if(buffer!==audio||run!==audioKeyRun)return;
       audioKeySections=sections;audioKeyReady=true;
       updateSectionKey(currentTime());rebuildSimpleTimeline._sig='';drawAll();
-    }).catch(error=>{if(buffer===audio&&run===audioKeyRun){audioKeyReady=true;audioKeySections=[];updateSectionKey(currentTime());}console.warn('Section key analysis unavailable',error);});
+    }).catch(error=>{if(buffer===audio&&run===audioKeyRun){audioKeyReady=true;keyPlanCache=null;updateSectionKey(currentTime());}console.warn('Section key analysis unavailable',error);});
   }
 
   function savedSongScaleContext(analysis){
+    if(analysis?.keyDetectionVersion===1)return parseSongScaleContext(analysis.keyPrior);
     const base=analysis?.baseScale;
     if(Number.isInteger(base?.rootPc)&&base.rootPc>=0&&base.rootPc<12&&
        ['major','minor','dorian','phrygian','lydian','mixolydian','locrian'].includes(base.mode))
@@ -19554,15 +19588,45 @@ window.BassBatch = (() => {
     return parseSongScaleContext(base?.scaleText)||parseSongScaleContext(analysis?.scale);
   }
 
+  let keyPlanCache=null;
+  function songKeyPlan(){
+    const windows=audioKeyReady&&audioKeyBuffer===buffer?audioKeySections:null;
+    const old=keyPlanCache;
+    if(old&&old.audio===buffer&&old.prior===detectedBaseScale&&old.windows===windows&&
+       old.chords===detectedChordChanges&&old.notes===notes)return old.result;
+    const context=key=>key?parseSongScaleContext(scaleTextFor(key.rootPc,key.mode)):null;
+    const plan=window.BassKeyDetection?.resolve({duration:buffer?.duration,prior:detectedBaseScale,
+      chords:detectedChordChanges,notes,sections:windows||[],parse:parseSongScaleContext,scoreAudioKey});
+    const result=plan?{song:context(plan.song),local:plan.local.map(context)}:
+      {song:detectedBaseScale,local:(windows||[]).map(s=>parseSongScaleContext(s.scale))};
+    keyPlanCache={audio:buffer,prior:detectedBaseScale,windows,chords:detectedChordChanges,notes,result};
+    return result;
+  }
+  function wholeKeyCorrection(){
+    if(!buffer)return null;
+    return keyCorrections.slice().reverse().find(k=>k.start===0&&k.end>=buffer.duration-.01);
+  }
+  function originalSongKey(){
+    return parseSongScaleContext(wholeKeyCorrection()?.scaleText)||songKeyPlan().song;
+  }
+  function keyAtTime(t){
+    const plan=songKeyPlan(),duration=buffer?.duration;
+    const covers=s=>t>=s.start&&(t<s.end||(t===duration&&Math.abs(s.end-duration)<.01));
+    for(let i=keyCorrections.length-1;i>=0;i--){
+      const correction=keyCorrections[i];
+      if(covers(correction)){
+        const key=parseSongScaleContext(correction.scaleText);
+        if(key)return {key,source:'Corrected'};
+      }
+    }
+    const local=plan.local.length?plan.local[audioKeySections.findIndex(covers)]:null;
+    return local?{key:local,source:'Estimated section'}:{key:plan.song,source:'Estimated song'};
+  }
   function updateSectionKey(t){
-    const section=audioKeyReady&&audioKeyBuffer===buffer?audioKeySections.find((s,i)=>t>=s.start&&(t<s.end||(i===audioKeySections.length-1&&t<=s.end))):null;
-    const corrected=keyCorrections.slice().reverse().find(s=>t>=s.start&&(t<s.end||t===buffer?.duration&&t===s.end));
-    const correctedKey=corrected?parseSongScaleContext(corrected.scaleText):null;
-    const sectionKey=section?.scale?parseSongScaleContext(section.scale):null;
-    const detected=correctedKey||sectionKey||detectedBaseScale;
+    const {key:detected,source}=keyAtTime(t);
     const shifted=detected?{...detected,rootPc:(detected.rootPc+transposeSemitones+120)%12}:null;
     if(shifted)shifted.scaleText=scaleTextFor(shifted.rootPc,shifted.mode);
-    if(songScaleWrap)songScaleWrap.title=detected?`${correctedKey?'Corrected':sectionKey?'Estimated section':'Estimated song'} key: ${detected.scaleText}${transposeSemitones?` · transpose ${transposeSemitones>0?'+':''}${transposeSemitones}`:''}`:'Song key uncertain';
+    if(songScaleWrap)songScaleWrap.title=detected?`${source} key: ${detected.scaleText}${transposeSemitones?` · transpose ${transposeSemitones>0?'+':''}${transposeSemitones}`:''}`:'Song key uncertain';
     if((detectedScaleContext?.scaleText||'')===(detected?.scaleText||'')&&
        (currentScaleContext?.scaleText||'')===(shifted?.scaleText||''))return;
     detectedScaleContext=detected;currentScaleContext=shifted;
@@ -19576,12 +19640,18 @@ window.BassBatch = (() => {
     scaleSelect.innerHTML='';
     if(!ctxInfo){
       const o=document.createElement('option');o.value='';o.textContent='—';
-      scaleSelect.appendChild(o);scaleSelect.disabled=true;return;
+      scaleSelect.appendChild(o);scaleSelect.disabled=!buffer;
+      if(!buffer)return;
     }
+    const correct=document.createElement('option');correct.value='correct';correct.textContent='Correct song key…';
+    scaleSelect.appendChild(correct);
+    if(!ctxInfo)return;
+    const transpose=document.createElement('optgroup');transpose.label='Transpose playback';
+    scaleSelect.appendChild(transpose);
     for(const r of SCALE_ROOTS){
       const o=document.createElement('option');o.value=String(r.pc);
       o.textContent=compactScaleTextFor(r.pc,ctxInfo.mode);o.title=scaleTextFor(r.pc,ctxInfo.mode);
-      scaleSelect.appendChild(o);
+      transpose.appendChild(o);
     }
     scaleSelect.value=String(ctxInfo.rootPc);scaleSelect.disabled=false;
   }
@@ -19599,9 +19669,9 @@ window.BassBatch = (() => {
   }
   function selectScaleByText(scaleText){const p=parseSongScaleContext(scaleText);if(p&&detectedScaleContext&&p.mode===detectedScaleContext.mode)applySelectedScaleRoot(p.rootPc);}
   function resetSongContext(){
-    setAnalysisEditMode(false);toolsMessage('');$('analysisEditDialog').close();$('chordDetailsDialog').close();
+    $('correctKeyDialog').close();setAnalysisEditMode(false);toolsMessage('');$('analysisEditDialog').close();$('chordDetailsDialog').close();
     analysisHistory=[];manualCorrections=[];keyCorrections=[];detectedBaseScale=null;renderAnalysisHistory();
-    audioKeyRun++;audioKeyBuffer=null;audioKeySections=[];audioKeyReady=false;
+    keyPlanCache=null;audioKeyRun++;audioKeyBuffer=null;audioKeySections=[];audioKeyReady=false;
     currentScaleContext=null;detectedScaleContext=null;transposeSemitones=0;metronomeEnabled=false;lastMetronomeBeat=-1;lastMetronomeTime=null;detectedTempoBpm=null;
     detectedBeatTimes=[];detectedBeatsPerBar=4;detectedDownbeatPhase=0;beatGridConfidence=null;detectedChordChanges=[];
     populateScaleSelect(null);refreshNoteNumberToggle();refreshMetronomeToggle();
@@ -22158,9 +22228,7 @@ window.BassBatch = (() => {
   });
   window.BassFretFlow.init({get:()=>({...studySong(),strings:practiceVisualMode==='bass'?bassViewStringCount:fretFlowStringCount,time:displayTime()})});
   function songViewScaleAt(t){
-    const section=audioKeyReady&&audioKeyBuffer===buffer?audioKeySections.find(s=>t>=s.start&&t<s.end):null;
-    const corrected=keyCorrections.slice().reverse().find(s=>t>=s.start&&t<s.end);
-    const key=(corrected&&parseSongScaleContext(corrected.scaleText))||(section?.scale&&parseSongScaleContext(section.scale))||detectedBaseScale;
+    const {key}=keyAtTime(t);
     if(!key)return null;
     const shifted={...key,rootPc:(key.rootPc+transposeSemitones+120)%12};
     return numberingConvention==='relative-major'&&shifted.mode==='minor'?{...shifted,rootPc:(shifted.rootPc+3)%12,mode:'major',intervals:[0,2,4,5,7,9,11]}:shifted;
@@ -23590,7 +23658,37 @@ window.BassBatch = (() => {
     rebuildSimpleTimeline._sig='';
     if(buffer){rebuildSimpleTimeline();updateSongInfo(currentTime());}
   });
-  scaleSelect?.addEventListener('change',()=>{if(detectedScaleContext)applySelectedScaleRoot(Number(scaleSelect.value));});
+  const correctionDialog=$('correctKeyDialog'),originalRoot=$('originalKeyRoot'),originalMode=$('originalKeyMode');
+  for(const r of SCALE_ROOTS)originalRoot.add(new Option(r.n,String(r.pc)));
+  let correctionSession=-1;
+  scaleSelect?.addEventListener('change',()=>{
+    if(scaleSelect.value!=='correct'){
+      if(detectedScaleContext&&scaleSelect.value!=='')applySelectedScaleRoot(Number(scaleSelect.value));
+      return;
+    }
+    scaleSelect.value=String(currentScaleContext?.rootPc??'');
+    if(!buffer||songImportBusy)return;
+    const key=originalSongKey()||detectedScaleContext;
+    correctionSession=songSession;originalRoot.value=String(key?.rootPc??0);
+    originalMode.value=key?.mode==='minor'?'minor':'major';
+    $('automaticKey').hidden=!wholeKeyCorrection();
+    $('correctKeyHelp').textContent='Set the original key for the whole song. Playback pitch stays the same.'+
+      (transposeSemitones?' Your playback shift of '+(transposeSemitones>0?'+':'')+transposeSemitones+' semitones will stay on.':'');
+    correctionDialog.showModal();
+  });
+  $('cancelKeyCorrection').onclick=()=>correctionDialog.close();
+  $('correctKeyForm').onsubmit=event=>{
+    event.preventDefault();correctionDialog.close();
+    if(!buffer||songImportBusy||correctionSession!==songSession)return;
+    correctSongKey(Number(originalRoot.value),originalMode.value,'song');
+  };
+  $('automaticKey').onclick=()=>{
+    correctionDialog.close();
+    if(!buffer||songImportBusy||correctionSession!==songSession||!wholeKeyCorrection())return;
+    rememberAnalysis('Before restoring automatic key');
+    keyCorrections=keyCorrections.filter(k=>k.start!==0||k.end<buffer.duration-.01);
+    refreshEditedAnalysis();queueMelodyProjectSave(true);persistAnalysisRecovery();toolsMessage('Automatic song key restored.');
+  };
   bassPracticeToggle?.addEventListener('click',async()=>{
     if(bassPracticeToggle.disabled)return;
     const backing=window.BassBacking.state();

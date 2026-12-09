@@ -12,7 +12,8 @@ for(const src of ['fretflow-source/practice-stems.js','fretflow-source/backing.j
  assert.ok(html.includes(url)&&sw.includes(url),src);
  new vm.Script(read(src));
 }
-assert.ok(html.includes("const APP_VERSION='RC439'")&&sw.includes('rc439-mute-recovery'));
+const release=html.match(/const APP_VERSION='RC(\d+)'/)[1];
+assert.ok(Number(release)>=439&&sw.includes('studio-rc'+release+'-'));
 const error="no available backend found. ERR: [wasm] Error: previous call to 'initWasm()' failed.";
 async function workerSetup(fallback,gpu,fail){
  const imports=[],messages=[],sessions=[];
