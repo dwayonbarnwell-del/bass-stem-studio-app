@@ -13491,10 +13491,14 @@ window.BassPiano=(()=>{
  function restore(value){token++;busy=false;data={version:2,updatedAt:Number(value?.updatedAt)||0,jobs:value?.jobs&&typeof value.jobs==='object'?clone(value.jobs):{},notes:clean(value?.notes,api?.get().duration||Infinity),done:(Array.isArray(value?.done)?value.done:[]).filter(r=>Number.isFinite(r.start)&&Number.isFinite(r.end)&&r.start>=0&&r.end>r.start)};sound=value?.sound==='bass'?'bass':'piano';keyboardRange=null;undo=null;signature='';setSolo(false);if(api){$('pianoSound').value=sound;message('');$('pianoRollViewport').scrollLeft=0;render(true);}}
  function reset(){rollActive=false;bassFlow=false;clearTimeout(auditionTimer);auditionPitch=null;exportToken++;exporting=false;recordToken++;if(recording){void recording.close();recording=null;}take=null;stopping=false;$('pianoLiveDialog')?.close();$('pianoExportDialog')?.close();if(micURL){URL.revokeObjectURL(micURL);micURL=null;}restore(null);$('pianoEditor')?.close();}
  async function persist(){data.updatedAt=Date.now();await api.changed();}
- function passageDone(start,end,automatic){
-  return data.done.some(r=>(automatic||!r.estimated||!api.cloudAvailable?.())&&r.start<=start+.001&&r.end>=end-.1);
+ function passageDone(start,end,automatic,done=data.done){
+  return done.some(r=>r&&(automatic||!r.estimated||!api.cloudAvailable?.())&&r.start<=start+.001&&r.end>=end-.1);
  }
- function unfinished(automatic=false){const duration=state().duration;for(let start=0;start<duration;start+=180)if(!passageDone(start,Math.min(start+180,duration),automatic))return true;return false;}
+ function unfinished(automatic=false,done=data.done,duration=state().duration){
+  if(!Number.isFinite(duration)||duration<=0||!Array.isArray(done))return true;
+  for(let start=0;start<duration;start+=180)if(!passageDone(start,Math.min(start+180,duration),automatic,done))return true;
+  return false;
+ }
  function shortError(e){const t=String(e?.message||e);if(/key|401|403/i.test(t))return 'Check analysis key';if(/network|fetch|load failed|offline/i.test(t))return 'Connection interrupted';if(/repeat range/i.test(t))return 'Select repeat range';if(/No (?:melody|bass) notes/i.test(t))return bassFlow?'No bass notes':'No melody notes';if(/cancel/i.test(t))return 'Melody paused';return 'Melody paused';}
  async function passage(part,cancelled,progress){
   for(let retry=0;;retry++){
@@ -14771,7 +14775,9 @@ window.BassLibrary=(()=>{
       rows=uniqueSongs([updated,...rows.filter(r=>!(r.dir===directory&&r.filename===target.filename))]);if(dialog?.open)render();
     }
     window.dispatchEvent(new Event('bass-stem:project-saved'));
-    return {target,location:access?(directory?'folder “'+directory.name+'”':'the selected file'):'this device'};
+    // A merge may have kept completed work from the earlier file.
+    return {target,melodyDone:project.analysis.melody?.done||[],hasSections:!!project.analysis.structure?.segments?.length,
+      location:access?(directory?'folder “'+directory.name+'”':'the selected file'):'this device'};
   }
   async function rowFile(row,onWait){
     const relevant=[...writes].filter(job=>sameSong(row,job.target));
@@ -16071,7 +16077,7 @@ window.BassBatch = (() => {
 <script src="./ear-source/practice-keys-rc293.js?v=rc293"></script>
 <script src="./ear-source/accompaniment-rc293.js?v=rc412"></script>
 <script src="./ear-source/audio-dsp-rc361.js?v=rc365"></script>
-<script src="./ear-source/ear-audio-rc361.js?v=rc384"></script>
+<script src="./ear-source/ear-audio-rc361.js?v=rc439"></script>
 <script src="./ear-source/practice-loop-rc292.js?v=rc399"></script>
 <script src="./ear-source/core-rc261.js?v=rc292"></script>
 <script src="./ear-source/fills-rc264.js?v=rc336"></script>
@@ -16107,18 +16113,18 @@ window.BassBatch = (() => {
 <script src="./ear-source/custom-flow-rc388.js?v=rc426"></script>
 <script src="./ear-source/trainer-rc266.js?v=rc393"></script>
 <script src="./fretflow-source/core.js?v=rc277"></script>
-<script src="./fretflow-source/practice-stems.js?v=rc430"></script>
+<script src="./fretflow-source/practice-stems.js?v=rc439"></script>
 <script src="./fretflow-source/clean-plucks.js?v=rc435"></script>
 <script src="./fretflow-source/bass-evidence.js?v=rc435"></script>
-<script src="./fretflow-source/backing.js?v=rc436"></script>
+<script src="./fretflow-source/backing.js?v=rc439"></script>
 <script src="./fretflow-source/view.js?v=rc411"></script>
-<script src="./fretflow-source/controls.js?v=rc303"></script>
+<script src="./fretflow-source/controls.js?v=rc439"></script>
 <script src="./song-view/core.js?v=rc308"></script>
 <script src="./song-view/view.js?v=rc324"></script>
 <script>
 (() => {
   'use strict';
-  const APP_VERSION='RC438';
+  const APP_VERSION='RC439';
   // Compatibility for previously saved loop projects; loop sharing has been removed.
   function validLegacySharedLoop(project){
     const r=project?.sharedLoop;
@@ -16749,11 +16755,11 @@ window.BassBatch = (() => {
 
   let projectSaveBusy=false,autoWriting=false;
   let currentProjectTarget=null,importedProjectFields=null,sourceEncoding=null,savedRehearsalPhrases=null;
-  function showProjectSave(text){
-    window.BassPracticeControls?.setSaveStatus(text);
+  function showProjectSave(text,pending=[]){
+    window.BassPracticeControls?.setSaveStatus(text,pending);
     if(text?.startsWith('Song not saved'))aiStatus(text);
     if(saveProjectBtn){
-      saveProjectBtn.textContent=!text?'Save':text.startsWith('Saved ')?'Saved ✓':text.startsWith('Song not saved')?'Retry save':'Saving…';
+      saveProjectBtn.textContent=!text?'Save':text.startsWith('Saved ')?(pending.length?'Saved (partial)':'Saved ✓'):text.startsWith('Song not saved')?'Retry save':'Saving…';
       saveProjectBtn.title=text||'Save song';
     }
   }
@@ -16775,15 +16781,8 @@ window.BassBatch = (() => {
       showProjectSave('Saving this song…');
       const result=await window.BassLibrary.saveAnalysisProject(project,existing,{requestAccess:true,openedName:importedProjectFields?.filename,onProgress:text=>{if(session===songSession)showProjectSave(text);}});
       if(session!==songSession)return;
-      savedProjectResult(result);
+      const {missing,mutesReady}=savedProjectResult(result);
       loadedProjectName=projectName;
-      const missing=[];
-      if(!detectedChordChanges.length)missing.push('chords');
-      if(window.BassPiano.unfinished())missing.push('melody');
-      if(!songStructure?.segments?.length)missing.push('sections');
-      const backing=project.analysis.bassBacking;
-      const mutesReady=batchName&&backing?.version===2&&window.BassBacking.canRestore(backing,project.source.duration);
-      if(batchName&&!mutesReady)missing.push('mute tracks');
       return {projectName,mutesReady:!!mutesReady,noteCount:project.analysis.notes.length,sectionCount:Object.keys(sections).length,
         warning:missing.length?'Saved available results; '+missing.join(', ')+' pending. Open the song to continue.':''};
     }catch(error){
@@ -16795,10 +16794,19 @@ window.BassBatch = (() => {
     }
   }
   function savedProjectResult(result){
+    const {target,melodyDone,hasSections}=result,missing=[];
+    if(!target.hasBassAnalysis)missing.push('bass notes');
+    if(!target.hasChordAnalysis)missing.push('chords');
+    if(window.BassPiano.unfinished(false,melodyDone,target.duration))missing.push('melody');
+    if(!hasSections)missing.push('sections');
+    const mutesReady=!!target.muteReady;
+    if(!mutesReady)missing.push('mute tracks');
     currentProjectTarget=result.target;
     rememberLastOpenedSession();
     const message='Saved '+result.target.filename+' to '+result.location+'.';
-    showProjectSave(message);aiStatus(message,100);
+    const detail=message+(missing.length?' Pending: '+missing.join(', ')+'.':'');
+    showProjectSave(detail,missing);aiStatus(detail,100);
+    return {missing,mutesReady};
   }
 
   async function captureStudyProject(){
@@ -21427,12 +21435,8 @@ window.BassBatch = (() => {
 
   initAnalysisTools();
   renderBassFretboard();
-  let practiceWorker=null,activeWork=null,workerIdleTimer=0;
-  function releasePracticeWorker(reason){
-    clearTimeout(workerIdleTimer);
-    practiceWorker?.terminate();practiceWorker=null;
-    activeWork?.reject(Error(reason||'Preparation cancelled.'));activeWork=null;
-  }
+  let practiceClient=null;
+  function releasePracticeWorker(reason){practiceClient?.release(reason);}
   async function cloudLibraryPart(source,start,end,recordId,apiKey,stop,deferReview=false){
     const rate=44100,frames=Math.ceil((end-start)*rate),api='https://api.runpod.ai/v2/'+encodeURIComponent(RUNPOD_ENDPOINT);
     const decoder=new OfflineAudioContext(2,frames,rate);
@@ -21566,37 +21570,22 @@ window.BassBatch = (() => {
     const session=songSession;
     if(!original)throw Error('Import a song first.');
     aiBusy=true;
-    let watch;
     try{
       const length=Math.ceil((to-from)*AI_SR),off=new OfflineAudioContext(2,length,AI_SR);
       const src=off.createBufferSource();src.buffer=original;src.connect(off.destination);src.start(0,from,to-from);
       const input=await off.startRendering();
       assertSongSession(session);if(cancelled())throw Error('Preparation cancelled.');
-      clearTimeout(workerIdleTimer);
-      const worker=practiceWorker||=new Worker('./fretflow-source/practice-stems.js?v=rc430');
-      const samples=[input.getChannelData(0).slice(),input.getChannelData(1).slice()];
-      const channels=await new Promise((resolve,reject)=>{
-        activeWork={reject};
-        worker.onmessage=({data})=>{
-          if(worker!==practiceWorker)return;
-          if(data.error){releasePracticeWorker(data.error);return;}
-          if(data.channels)resolve(data.channels);else progress(data.progress);
-        };
-        worker.onerror=()=>{if(worker===practiceWorker)releasePracticeWorker('Mute audio preparation could not run. Tap Vocals to retry.');};
-        worker.onmessageerror=()=>{if(worker===practiceWorker)releasePracticeWorker('Mute audio could not be read.');};
-        watch=setInterval(()=>{if(worker===practiceWorker&&(session!==songSession||cancelled()))releasePracticeWorker();},100);
-        progress(0);
-        worker.postMessage({model:AI_MODEL_URL,samples,stem},samples.map(channel=>channel.buffer));
+      progress(0);
+      practiceClient??=window.BassStemTransforms.createClient();
+      const channels=await practiceClient.run({
+        model:AI_MODEL_URL,input,stem,progress,cancelled:()=>session!==songSession||cancelled()
       });
       assertSongSession(session);if(cancelled())throw Error('Preparation cancelled.');
       const audio=new AudioBuffer({numberOfChannels:channels.length,length,sampleRate:AI_SR});
       channels.forEach((data,i)=>audio.copyToChannel(data,i));
       return audio;
     }finally{
-      clearInterval(watch);
       if(session===songSession){
-        activeWork=null;clearTimeout(workerIdleTimer);
-        workerIdleTimer=setTimeout(()=>releasePracticeWorker(),60000);
         aiBusy=false;updateAnalysisToolsState();
       }
     }

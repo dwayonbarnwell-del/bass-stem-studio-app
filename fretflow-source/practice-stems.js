@@ -54,6 +54,72 @@
   }
   globalThis.BassStemTransforms={fftInPlace,ifftInPlace,reflectIndex};
   if(typeof document!=='undefined'){
+    // Each consumer owns its worker. A failed ONNX runtime cannot be reset in place.
+    const workerURL=document.currentScript?.src||'./fretflow-source/practice-stems.js?v=rc439';
+    globalThis.BassStemTransforms.createClient=function(){
+      let worker=null,active=null,idle=0;
+      function dispose(){
+        clearTimeout(idle);
+        if(worker){worker.onmessage=worker.onerror=worker.onmessageerror=null;worker.terminate();worker=null;}
+      }
+      function release(reason){
+        dispose();
+        active?.(Error(reason||'Preparation cancelled.'));
+      }
+      function run({model,input,stem,progress,cancelled}){
+        if(active)return Promise.reject(Error('Wait for the current task to finish.'));
+        clearTimeout(idle);
+        return new Promise((resolve,reject)=>{
+          let timeout,watch,done=false;
+          function finish(error,value){
+            if(done)return;
+            done=true;active=null;clearInterval(watch);clearTimeout(timeout);
+            if(error){dispose();reject(error);return;}
+            worker.onmessage=worker.onerror=worker.onmessageerror=null;
+            idle=setTimeout(dispose,60000);resolve(value);
+          }
+          function stopped(){
+            if(!done&&cancelled())finish(Error('Preparation cancelled.'));
+            return done;
+          }
+          function start(fallback){
+            if(stopped())return;
+            let current,starting=true;
+            const fail=reason=>{
+              if(done||current!==worker||stopped())return;
+              const detail=String(reason?.message||reason||'Unknown worker error').slice(0,1000);
+              console.warn('Local audio '+(starting?'start':'processing')+' failed'+(fallback?' (compatibility mode)':''),detail);
+              dispose();clearTimeout(timeout);
+              if(starting&&!fallback){start(true);return;}
+              finish(Error(starting?'Audio tools could not start. Check your connection and try again.':'Audio preparation failed. Please try again.'));
+            };
+            try{
+              current=worker??=new Worker(workerURL);
+              current.onerror=event=>{event.preventDefault?.();fail(event.message);};
+              current.onmessageerror=()=>fail('The reply could not be read.');
+              current.onmessage=({data})=>{
+                if(done||current!==worker||stopped())return;
+                if(data.error){fail(data.error);return;}
+                if(starting){
+                  if(!data.ready){fail('Unexpected start-up response.');return;}
+                  starting=false;clearTimeout(timeout);
+                  // Keep the original input intact until a working runtime has confirmed it is ready.
+                  try{
+                    const samples=[input.getChannelData(0).slice(),input.getChannelData(1).slice()];
+                    current.postMessage({model,samples,stem},samples.map(c=>c.buffer));
+                  }catch(error){fail(error);}
+                }else if(data.channels)finish(null,data.channels);
+                else if(data.progress!==undefined)progress(data.progress);
+              };
+              timeout=setTimeout(()=>fail('Start-up timed out.'),120000);
+              current.postMessage({model,prepareOnly:true,fallback});
+            }catch(error){current=worker;fail(error);}
+          }
+          active=finish;watch=setInterval(stopped,100);start(false);
+        });
+      }
+      return {run,release};
+    };
     return;
   }
   let aiSession;
@@ -90,14 +156,15 @@
     }
     return out;
   }
-  async function loadModel(url){
+  async function loadModel(url,fallback=false){
     if(aiSession)return;
     const runtime='https://cdn.jsdelivr.net/npm/onnxruntime-web@1.22.0/dist/';
-    if(!self.ort)importScripts(runtime+'ort.all.min.js');
-    ort.env.wasm.wasmPaths=runtime;ort.env.wasm.numThreads=1;
-    const create=providers=>ort.InferenceSession.create(url,{executionProviders:providers,graphOptimizationLevel:'all'});
-    if(navigator.gpu){try{aiSession=await create(['webgpu','wasm']);}catch{}}
-    if(!aiSession)aiSession=await create(['wasm']);
+    if(!self.ort)importScripts(runtime+(fallback?'ort.wasm.min.js':'ort.all.min.js'));
+    ort.env.wasm.wasmPaths=runtime;
+    ort.env.wasm.numThreads=1;
+    ort.env.wasm.proxy=false;
+    const executionProviders=!fallback&&navigator.gpu?['webgpu','wasm']:['wasm'];
+    aiSession=await ort.InferenceSession.create(url,{executionProviders,graphOptimizationLevel:'all'});
   }
   async function separate(samples,stem){
     const length=samples[0].length;
@@ -146,7 +213,11 @@
     self.postMessage({channels:rendered},rendered.map(data=>data.buffer));
   }
   self.onmessage=async({data})=>{
-    try{await loadModel(data.model);await separate(data.samples,data.stem);}
+    try{
+      await loadModel(data.model,data.fallback);
+      if(data.prepareOnly){self.postMessage({ready:true});return;}
+      await separate(data.samples,data.stem);
+    }
     catch(error){self.postMessage({error:error?.message||'Could not prepare the audio.'});}
   };
 })();

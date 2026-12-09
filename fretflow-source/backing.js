@@ -78,9 +78,16 @@ window.BassBacking=(()=>{
   }
   return null;
  }
+ function muteWarning(error){
+  const reason=String(error?.message||'');
+  if(/initwasm|webassembly|onnx|no available backend|audio tools could not start|audio preparation failed/i.test(reason)){
+   return 'Mute tracks unavailable. Tap Vocals to retry.';
+  }
+  return reason||'Could not prepare mute controls.';
+ }
  async function prepare(target,cloud=!!api.cloudEnabled?.()){
   const s=api.get();if(!s.loaded||s.busy)throw Error('Wait for the current song to finish loading or analysing.');
-  if(target)api.pause();
+  if(target){attemptedSession=s.session;api.pause();}
   const mine=++token;busy=true;session=s.session;enabled=false;stop();route();message='Checking saved mute controls…';changed();
   const cancelled=()=>mine!==token||api.get().session!==s.session;
   // Automatic stem work yields to the user's playback. Explicit mute requests
@@ -175,7 +182,7 @@ window.BassBacking=(()=>{
    ready=true;enabled=!!target;vocalsMuted=target==='vocals';if(target)api.setMuted(target==='bass'||s.bassMuted);
    message='Mute controls ready.';route();
    void api.bassStemReady?.(blobs[1],s.session);
-  }catch(e){if(mine===token){ready=false;enabled=false;vocalsMuted=false;api.setMuted(false);route();message=availableBlobs?'Mute audio could not load. Tap Vocals to retry.':e.message||'Could not prepare mute controls.';}}
+  }catch(e){if(mine===token){ready=false;enabled=false;vocalsMuted=false;api.setMuted(false);route();message=availableBlobs?'Mute audio could not load. Tap Vocals to retry.':muteWarning(e);}}
   finally{if(mine===token){busy=false;changed();}}
  }
  async function prepareForSong({cloudOnly=false,batchCloud=false}={}){
@@ -190,7 +197,7 @@ window.BassBacking=(()=>{
   if(!ready||(target==='vocals'&&saved?.version!==2)){await prepare(target);return;}
   if(target==='vocals')vocalsMuted=!vocalsMuted;else api.setMuted(!api.get().bassMuted);
   enabled=!!api.get().bassMuted||vocalsMuted;message='';route();if(enabled)void sync(true);else stop();changed();
- }catch(e){message=e.message||'Could not prepare mute controls.';changed();}}
+ }catch(e){message=muteWarning(e);changed();}}
  function cancel(){if(!busy)return;token++;api.stopWork?.();busy=false;enabled=false;vocalsMuted=false;api.setMuted(false);stop();message='Preparation cancelled.';route();changed();}
  let cancelConversion=null;
  function preferredFormat(){

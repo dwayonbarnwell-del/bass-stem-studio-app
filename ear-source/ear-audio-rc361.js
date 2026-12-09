@@ -2,7 +2,7 @@
 window.BassEarAudio=(()=>{
  'use strict';
  const DSP=globalThis.BassEarDSP,graphs=new WeakMap(),defaults=Object.freeze({bass:1,drums:.21,chords:.07,voice:.21});
- let model='',worker,idleTimer,PitchEngine,queue=Promise.resolve();const loads=new Map();
+ let model='',client,PitchEngine,queue=Promise.resolve();const loads=new Map();
  function configure(options){model=options.model;}
  async function prepare(ctx){
   let state=graphs.get(ctx);if(state?.ready)return state.ready;
@@ -58,16 +58,12 @@ window.BassEarAudio=(()=>{
    if(!model)throw Error('Voice separation is unavailable');
    const offline=new OfflineAudioContext(2,Math.round(source.duration*44100),44100),node=offline.createBufferSource();node.buffer=source;node.connect(offline.destination);node.start();
    const resampled=await offline.startRendering();if(cancelled())return null;
-   const samples=[resampled.getChannelData(0).slice(),resampled.getChannelData(1).slice()];
-   const job=queue.then(()=>new Promise((resolve,reject)=>{
-    if(cancelled()){resolve(null);return;}
-    clearTimeout(idleTimer);worker??=new Worker('./fretflow-source/practice-stems.js?v=rc361');const current=worker;
-    const interval=setInterval(()=>{if(cancelled()){current.terminate();if(worker===current)worker=null;finish(null);}},150);
-    function finish(value,error){clearInterval(interval);current.onmessage=current.onerror=null;if(worker===current)idleTimer=setTimeout(()=>{if(worker===current){current.terminate();worker=null;}},60000);error?reject(error):resolve(value);}
-    current.onmessage=({data})=>{if(data.error)finish(null,Error(data.error));else if(data.channels)finish(data.channels);else if(data.progress!==undefined)progress(data.progress);};
-    current.onerror=()=>{current.terminate();if(worker===current)worker=null;finish(null,Error('Voice separation is unavailable'));};
-    current.postMessage({model,samples,stem:'mixer'},samples.map(c=>c.buffer));
-   }));queue=job.catch(()=>{});
+   const job=queue.then(async()=>{
+    if(cancelled())return null;
+    client??=globalThis.BassStemTransforms.createClient();
+    try{return await client.run({model,input:resampled,stem:'mixer',progress,cancelled});}
+    catch(error){if(cancelled())return null;throw error;}
+   });queue=job.catch(()=>{});
    const channels=await job;if(!channels||cancelled())return null;
    const audio=buffer(ctx,channels,44100);if(key)void cache(identity,{channels,rate:44100}).catch(()=>{});return audio;
   })();
