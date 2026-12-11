@@ -16035,6 +16035,7 @@ window.BassBatch = (() => {
       tell('Batch paused: '+errorMessage(err)+'. Saved songs and recovery records are kept.');
     }finally{
       starting=false;working=false;
+      hooks.resumeSections?.();
       if(ticker&&typeof clearInterval==='function')clearInterval(ticker);ticker=null;
       updateElapsed();draw();
     }
@@ -16132,13 +16133,13 @@ window.BassBatch = (() => {
 <script src="./fretflow-source/bass-evidence.js?v=rc435"></script>
 <script src="./fretflow-source/backing.js?v=rc439"></script>
 <script src="./fretflow-source/view.js?v=rc411"></script>
-<script src="./fretflow-source/controls.js?v=rc439"></script>
+<script src="./fretflow-source/controls.js?v=rc441"></script>
 <script src="./song-view/core.js?v=rc308"></script>
 <script src="./song-view/view.js?v=rc324"></script>
 <script>
 (() => {
   'use strict';
-  const APP_VERSION='RC440';
+  const APP_VERSION='RC441';
   // Compatibility for previously saved loop projects; loop sharing has been removed.
   function validLegacySharedLoop(project){
     const r=project?.sharedLoop;
@@ -16770,8 +16771,10 @@ window.BassBatch = (() => {
 
   let projectSaveBusy=false,autoWriting=false;
   let currentProjectTarget=null,importedProjectFields=null,sourceEncoding=null,savedRehearsalPhrases=null;
-  function showProjectSave(text,pending=[]){
-    window.BassPracticeControls?.setSaveStatus(text,pending);
+  let partialSectionSave=null;
+  function showProjectSave(text,pending=[],summary=''){
+    partialSectionSave=null;
+    window.BassPracticeControls?.setSaveStatus(text,pending,summary);
     if(text?.startsWith('Song not saved'))aiStatus(text);
     if(saveProjectBtn){
       saveProjectBtn.textContent=!text?'Save':text.startsWith('Saved ')?(pending.length?'Saved (partial)':'Saved ✓'):text.startsWith('Song not saved')?'Retry save':'Saving…';
@@ -16819,9 +16822,44 @@ window.BassBatch = (() => {
     currentProjectTarget=result.target;
     rememberLastOpenedSession();
     const message='Saved '+result.target.filename+' to '+result.location+'.';
-    const detail=message+(missing.length?' Pending: '+missing.join(', ')+'.':'');
-    showProjectSave(detail,missing);aiStatus(detail,100);
+    if(missing.includes('sections')){
+      partialSectionSave={message,missing,panelText:null};
+      refreshSectionSaveStatus();
+    }else{
+      const detail=message+(missing.length?' Pending: '+missing.join(', ')+'.':'');
+      showProjectSave(detail,missing);aiStatus(detail,100);
+    }
     return {missing,mutesReady};
+  }
+
+  function sectionSaveMessage(){
+    if(songStructure)return 'Sections found. Waiting to save them.';
+    if(structureBusy)return structureStage||'Checking song sections…';
+    const job=pendingStructureJob();
+    if(job?.unconfirmed)return 'Section request unconfirmed. Open Sections and tap Find sections to review it.';
+    if(navigator.onLine===false)return 'Sections unavailable offline. Reconnect to check.';
+    if(job && !storedRunPodKey())return 'Open Sections and tap Check progress to reconnect.';
+    if(structureError && !/Connect once with Find sections|Saved section results were not found/.test(structureError)){
+      return 'Open Sections. '+structureError;
+    }
+    if(job)return 'Open Sections and tap Check progress.';
+    return 'Sections have not been detected. Open Sections and tap Find sections.';
+  }
+  function refreshSectionSaveStatus(){
+    const notice=partialSectionSave;
+    if(!notice)return;
+    const other=notice.missing.filter(name=>name!=='sections');
+    const summary=(other.length?'Still to save: '+other.join(', ')+'. ':'')+sectionSaveMessage();
+    if(summary===notice.summary)return;
+    const updatePanel=notice.panelText===null||aiState?.textContent===notice.panelText;
+    notice.summary=summary;
+    showProjectSave(notice.message+' '+summary,notice.missing,summary);
+    partialSectionSave=notice;
+    if(updatePanel){
+      aiStatus('Song saved. '+summary);
+      notice.panelText=aiState?.textContent;
+      if(aiProgress)aiProgress.hidden=true;
+    }
   }
 
   async function captureStudyProject(){
@@ -17180,7 +17218,7 @@ window.BassBatch = (() => {
       if(request!==songLoadRequest)return false;
       status.className='status good';status.textContent='';
       aiStatus(`Opened “${loadedProjectName||audioName}” · ${restored.length} notes`,100);
-      if(navigator.onLine!==false&&!practiceOnly&&!songStructure&&!savedSectionRanges)void ensureSongStructure({importReady:true,allowNewJob:false,maxChecks:2,pollMs:500});
+      if(navigator.onLine!==false&&!practiceOnly&&!songStructure&&!savedSectionRanges)void ensureSongStructure({importReady:true,allowNewJob:false});
       // The old song has already been replaced. A slow/missing optional stem
       // cannot leave its title, notes, selection or transport on screen.
       if(analysisParts.length){
@@ -17799,7 +17837,7 @@ window.BassBatch = (() => {
       if(timelineScroll)timelineScroll.scrollLeft=0;
       drawAll();updateButtons();
       // Audio is decoded: do not wait for backup writes or stem playback recovery.
-      if(!recoveryRestore&&!batchImport&&!songStructure&&!savedSectionRanges)void ensureSongStructure({importReady:true,allowNewJob:false,maxChecks:2,pollMs:500});
+      if(!recoveryRestore&&!batchImport&&!songStructure&&!savedSectionRanges)void ensureSongStructure({importReady:true,allowNewJob:false});
       if(cacheForRecovery)await cacheAudioForRecovery(f);
       if(request!==songLoadRequest)return false;
       await restoreDeviceAnalysis();
@@ -17914,7 +17952,7 @@ window.BassBatch = (() => {
     shown=shown.replace(/\bcloud\s*ai\b/gi,'').replace(/\bcloud\b/gi,'').replace(/\bai\b/gi,'').replace(/^[\s:·-]+/,'').trim();
     if(aiState) aiState.textContent=shown;
     if(aiProgressText) aiProgressText.textContent=shown;
-    if(aiProgress && pct!==null) aiProgress.value=Math.max(0,Math.min(100,pct));
+    if(aiProgress){aiProgress.hidden=false;if(pct!==null)aiProgress.value=Math.max(0,Math.min(100,pct));}
   }
 
   async function ensureAiSession(pitch=true){
@@ -20420,8 +20458,7 @@ window.BassBatch = (() => {
       if(!buffer&&!activeAudioFile)await restoreLatestSession();
       await resumeSavedRunPodAnalysis();
       window.BassChordRecovery?.queue?.();
-      const pending=pendingStructureJob();
-      if(!window.BassBatch?.isRunning()&&!songStructure&&pending?.id&&activeAudioFile&&pending.signature===cloudFileSignature(activeAudioFile))ensureSongStructure();
+      resumeKnownSongSections();
     }},delay);
   }
 
@@ -21760,7 +21797,7 @@ window.BassBatch = (() => {
     const start=async()=>{
       if(session!==songSession||!buffer||!activeAudioFile)return;
       if(window.BassBatch?.isRunning())return;
-      if(songImportBusy||aiBusy||structureBusy||projectSaveBusy||pendingResumeBusy||analysisStartPending||window.BassPiano.isBusy()){
+      if(songImportBusy||aiBusy||(structureBusy&&!structurePolling)||projectSaveBusy||pendingResumeBusy||analysisStartPending||window.BassPiano.isBusy()){
         automaticAudioTimer=setTimeout(start,1200);return;
       }
       // Restored results, including edited notes, must never trigger a fresh paid run.
@@ -22130,7 +22167,7 @@ window.BassBatch = (() => {
     const session=songSession;
     const start=async()=>{
       if(session!==songSession||!buffer||!activeAudioFile)return;
-      if(songImportBusy||aiBusy||structureBusy||projectSaveBusy||window.BassBatch?.isRunning()){
+      if(songImportBusy||aiBusy||(structureBusy&&!structurePolling)||projectSaveBusy||window.BassBatch?.isRunning()){
         automaticMelodyTimer=setTimeout(start,1200);return;
       }
       if(window.BassPiano.isBusy()){automaticMelodyTimer=setTimeout(start,1200);return;}
@@ -22147,8 +22184,7 @@ window.BassBatch = (() => {
       queueMelodyProjectSave(true);
       if(session!==songSession)return;
       if(!songStructure&&!savedSectionRanges){
-        await ensureSongStructure({maxChecks:2,pollMs:500});
-        if(session===songSession&&songStructure)queueMelodyProjectSave(true);
+        void ensureSongStructure();
       }
       if(session===songSession)await window.BassBacking.prepareForSong();
     };
@@ -22501,7 +22537,7 @@ window.BassBatch = (() => {
 
   // RC155: song structure is independent of pitch, fingering and chord analysis.
   let savedSectionRanges=false;
-  let songStructure=null,structureBusy=false,structureError='',structurePromise=null;
+  let songStructure=null,structureBusy=false,structurePolling=false,structureError='',structurePromise=null;
   let structureStage='',structureStartedAt=0,structureTimer=null,structureRequestController=null,structureReadyNotice=false,structureAudioId='';
   let repeatSectionDraft=new Set(),repeatRangeOverrides=new Map();
   function repeatRangeFor(name){return repeatRangeOverrides.get(name)||sections[name];}
@@ -22541,7 +22577,7 @@ window.BassBatch = (() => {
   function resetSongStructure(){
     structureRequestController?.abort();structureRequestController=null;
     clearInterval(structureTimer);structureTimer=null;structureStage='';structureStartedAt=0;structureReadyNotice=false;structureAudioId='';
-    songStructure=null;savedSectionRanges=false;structureBusy=false;structurePromise=null;structureError='';
+    songStructure=null;savedSectionRanges=false;structureBusy=false;structurePolling=false;structurePromise=null;structureError='';
     repeatSectionDraft.clear();repeatRangeOverrides.clear();
     sections={};baseSections={};selectedSection='';
     $('repeatSectionDialog')?.close();
@@ -22640,7 +22676,13 @@ window.BassBatch = (() => {
     $('repeatSectionStatus').textContent=structureStage||'Finding song sections…';
     $('repeatElapsed').textContent=`Time waiting: ${fmt(Math.max(0,(Date.now()-structureStartedAt)/1000))}`;
   }
-  function setStructureStage(text){structureStage=text;renderStructureProgress();}
+  function setStructureStage(text){structureStage=text;renderStructureProgress();refreshSectionSaveStatus();}
+  function resumeKnownSongSections(){
+    if(songImportBusy||structureBusy||songStructure||savedSectionRanges||!activeAudioFile||
+       document.visibilityState!=='visible'||navigator.onLine===false||window.BassBatch?.isRunning())return;
+    const job=pendingStructureJob();
+    if(job && !job.unconfirmed && storedRunPodKey())void ensureSongStructure({allowNewJob:false});
+  }
   // Bound network waits so a lost mobile connection cannot leave the chooser
   // showing "Finding" forever. GET recovery uses the saved job; never resend POST.
   async function fetchStructureRequest(url,key,options,session){
@@ -22660,7 +22702,7 @@ window.BassBatch = (() => {
     const session=songSession,file=activeAudioFile,signature=cloudFileSignature(file),audioBuffer=buffer;
     structureBusy=true;structureError='';structureStage='Preparing song sections…';
     structureStartedAt=Date.now();clearInterval(structureTimer);structureTimer=setInterval(renderStructureProgress,1000);
-    renderRepeatChooser();updateLoopUI();
+    renderRepeatChooser();updateLoopUI();refreshSectionSaveStatus();
     structurePromise=(async()=>{
       let pending=pendingStructureJob();
       try{
@@ -22672,6 +22714,7 @@ window.BassBatch = (() => {
         const cached=cachedSongStructure(audioId);
         if(audioId&&cached?.audioId===audioId&&installSongStructure(cached.structure,{persist:false})){
           restoreCachedSectionChoices(cached);
+          if(currentProjectTarget||partialSectionSave||autoWriting||projectSaveBusy)queueMelodyProjectSave(true);
           structureReadyNotice=!$('repeatSectionDialog').open;updateLoopUI();return true;
         }
         const key=interactive?await getRunPodKey():storedRunPodKey();assertSongSession(session);
@@ -22712,8 +22755,10 @@ window.BassBatch = (() => {
           if(result.id){const previousId=pending.id;pending={id:result.id,signature,audioId,startedAt:structureStartedAt};storeStructureJob(pending,previousId);}
           assertSongSession(session);
           if(!result.id&&result.status!=='COMPLETED')throw new Error('The section request was not accepted. Please try again.');
-          if(result.status!=='COMPLETED')setStructureStage(result.status==='IN_QUEUE'?'Waiting for a GPU…':'Finding song sections…');
+          if(result.status!=='COMPLETED')setStructureStage(result.status==='IN_QUEUE'?'Waiting for section analysis to start…':'Finding song sections…');
         }
+        // Checking an accepted job only reads its status. Music analysis can continue.
+        structurePolling=true;
         for(let checks=0;checks<Math.max(1,Math.min(360,Number(maxChecks)||360));checks++){
           assertSongSession(session);
           if(!result||!['COMPLETED','FAILED','CANCELLED','TIMED_OUT'].includes(result.status)){
@@ -22730,7 +22775,7 @@ window.BassBatch = (() => {
             structureReadyNotice=!$('repeatSectionDialog').open;updateLoopUI();
             return true;
           }
-          setStructureStage(result.status==='IN_QUEUE'?'Waiting for a GPU…':'Finding song sections…');
+          setStructureStage(result.status==='IN_QUEUE'?'Waiting for section analysis to start…':'Finding song sections…');
           result=null;
         }
         const waiting=new Error('Sections are still processing. Tap Check progress to continue.');
@@ -22741,13 +22786,14 @@ window.BassBatch = (() => {
         const uncertain=!!pendingStructureJob()?.unconfirmed;
         const resumable=!uncertain&&matchesStructureJob(pendingStructureJob());
         structureError=uncertain?'The upload has no confirmed reply. Tap Find sections to review it before retrying.':error?.httpStatus===401?'The analysis key was rejected. Update it and try again.':
+          error?.httpStatus===404?'The saved section result could not be found. Tap Find sections to try again.':
           error?.sectionStillProcessing?error.message:
           resumable?'Connection interrupted. Tap Check progress to continue.':
           error?.sectionTimeout?'The connection timed out. Tap Find sections to try again.':
           error?.httpStatus?'Sections are temporarily unavailable. Please try again.':String(error?.message||'Could not find sections.');
         return false;
       }finally{
-        if(session===songSession){clearInterval(structureTimer);structureTimer=null;structureBusy=false;structurePromise=null;renderRepeatChooser();updateLoopUI();}
+        if(session===songSession){clearInterval(structureTimer);structureTimer=null;structureBusy=false;structurePolling=false;structurePromise=null;renderRepeatChooser();updateLoopUI();refreshSectionSaveStatus();}
       }
     })();
     return structurePromise;
@@ -22757,7 +22803,7 @@ window.BassBatch = (() => {
     if(songStructure||savedSectionRanges){structureReadyNotice=true;updateLoopUI();return;}
     // Reuse cached/previous section results on import. New paid section work
     // starts only from an explicit Analyse Bass or Find sections action.
-    void ensureSongStructure({allowNewJob,maxChecks:allowNewJob?360:2,pollMs:allowNewJob?5000:500});
+    void ensureSongStructure({allowNewJob});
   }
   function refreshRepeatSectionSelection(){
     for(const name of [...repeatSectionDraft])if(!sections[name])repeatSectionDraft.delete(name);
@@ -22806,7 +22852,8 @@ window.BassBatch = (() => {
     $('repeatCurrentSection').disabled=!current;
     $('repeatCurrentSection').textContent=current?`Repeat current · ${current}`:'Repeat current';
     $('repeatFindSections').hidden=!!songStructure||structureBusy;
-    $('repeatFindSections').textContent=matchesStructureJob(pendingStructureJob())?'Check progress':'Find sections';
+    const job=pendingStructureJob();
+    $('repeatFindSections').textContent=job&&!job.unconfirmed?'Check progress':'Find sections';
     $('repeatSectionStatus').textContent=structureBusy?(structureStage||'Finding song sections…'):structureError||
       (names.length?'Choose parts, then tap Repeat selected.':'Find verse, chorus and bridge automatically.');
     $('repeatSectionStatus').setAttribute('aria-busy',String(structureBusy));
@@ -22827,7 +22874,7 @@ window.BassBatch = (() => {
     structureReadyNotice=false;updateLoopUI();
     repeatSectionDraft=new Set([...selectedSections].filter(name=>sections[name]));
     renderRepeatChooser();$('repeatSectionDialog').showModal();
-    if(!songStructure&&!savedSectionRanges&&!structureBusy&&!structureError)ensureSongStructure({interactive:true});
+    if(!songStructure&&!savedSectionRanges&&!structureBusy&&!structureError)void ensureSongStructure({allowNewJob:false});
   }
   function repeatChosenSection(name){
     if(!sections[name])return;
@@ -22866,7 +22913,11 @@ window.BassBatch = (() => {
   $('repeatCurrentSection').onclick=()=>repeatChosenSection(currentSectionName());
   $('repeatSectionList').onclick=e=>{const button=e.target.closest('[data-repeat-section]');if(button)toggleRepeatSection(button.dataset.repeatSection);};
   $('repeatChosenSections').onclick=repeatChosenSections;
-  $('repeatFindSections').onclick=async()=>{if(await reviewInterruptedUploads('sections'))void ensureSongStructure({interactive:true});};
+  $('repeatFindSections').onclick=async()=>{
+    const session=songSession,job=pendingStructureJob(),checkOnly=job&&!job.unconfirmed;
+    if(await reviewInterruptedUploads('sections')&&session===songSession)
+      void ensureSongStructure({interactive:true,allowNewJob:!checkOnly});
+  };
   $('closeRepeatSections').onclick=()=>$('repeatSectionDialog').close();
   $('repeatSelection').onclick=()=>{activateSelectedTimeframes({seekIfNeeded:true});if(!playing)play();$('repeatSectionDialog').close();};
   $('repeatTypedRange').onclick=()=>{playTimeRange.onclick();$('repeatSectionDialog').close();};
@@ -23632,6 +23683,7 @@ window.BassBatch = (() => {
     analysisError:()=>aiState.textContent,
     save:name=>saveBassStudioProject({batchName:name}),
     completeSong:options=>completeBatchSong(options),
+    resumeSections:resumeKnownSongSections,
     sectionStatus:()=>({state:songStructure?.segments?.length?'ready':pendingStructureJob()?.unconfirmed?'unconfirmed':pendingStructureJob()?.id?'pending':'missing',message:structureError||'The song sections are still being checked. Your bass work is kept.'}),
     preparePaidRestart:entryName=>preparePaidBatchRestart(entryName),
     hasCompletedBass:()=>!!(offlineAnalysisReady&&notes.length),
@@ -23835,7 +23887,7 @@ window.BassBatch = (() => {
   // The free chord-only scan cannot replace bass notes, paid-job records or manual edits.
   window.BassChordRecovery?.init({
     getContext:()=>({buffer,session:songSession,chords:detectedChordChanges.map(c=>({...c})),
-      busy:aiBusy||songImportBusy||projectSaveBusy||structureBusy||window.BassBatch?.isRunning()}),
+      busy:aiBusy||songImportBusy||projectSaveBusy||(structureBusy&&!structurePolling)||window.BassBatch?.isRunning()}),
     apply:async(session,result)=>{
       if(session!==songSession||aiBusy||songImportBusy||projectSaveBusy)return 0;
       rememberAnalysis('Before on-device chord recovery');
@@ -23869,6 +23921,8 @@ window.BassBatch = (() => {
   document.addEventListener('visibilitychange',()=>{
     if(document.visibilityState==='visible'){if(playing)tick();checkSavedAnalysisSoon(150);}
   });
+  window.addEventListener('online',()=>{resumeKnownSongSections();refreshSectionSaveStatus();});
+  window.addEventListener('offline',refreshSectionSaveStatus);
   window.addEventListener('pageshow',()=>checkSavedAnalysisSoon(350));
   window.addEventListener('focus',()=>checkSavedAnalysisSoon(250));
   window.addEventListener('resize',()=>{waveCacheDirty=true;rebuildSimpleTimeline._sig='';drawAll()});

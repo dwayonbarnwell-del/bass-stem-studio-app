@@ -1,6 +1,6 @@
 /* Shared rehearsal controls. Switching views keeps transport and mute state. */
 window.BassPracticeControls=(()=>{
- 'use strict';let saveStatus='',pending=[];let api,root,controls,strings,stringCard,stringNumber,vocals,status,message,cancel,resize;
+ 'use strict';let saveStatus='',pending=[],saveSummary='';let api,root,controls,strings,stringCard,stringNumber,vocals,status,message,cancel,resize;
  function layout(){const r=document.getElementById('playBtn').getBoundingClientRect();for(const[k,v]of [['--ff-control-w',r.width],['--ff-control-h',r.height]]){const value=Math.round(v*100)/100+'px';if(root.style.getPropertyValue(k)!==value)root.style.setProperty(k,value);}}
  function update(){
   if(!api)return;const s=api.get(),b=window.BassBacking.state(),hasStrings=s.view==='bass'||s.view==='fretflow';
@@ -12,7 +12,7 @@ window.BassPracticeControls=(()=>{
   // File details stay on the save button. Give errors priority over routine confirmations.
   const saved=saveStatus.startsWith('Saved ');
   const warning=saveStatus.startsWith('Song not saved');
-  const waiting=saved&&pending.length?'Pending: '+pending.join(', ')+'.':'';
+  const waiting=saved&&pending.length?(saveSummary||'Pending: '+pending.join(', ')+'.'):'';
   const routine=/^(saved )?(mute controls|bass mute) ready\.$/i.test(b.message);
   const saving=saveStatus.match(/(\d+%)$/)?.[1];
   const progress=saved||!saveStatus?'':saving?'Saving '+saving:'Saving…';
@@ -34,5 +34,5 @@ window.BassPracticeControls=(()=>{
   status=document.createElement('div');status.id='practiceMuteStatus';status.hidden=true;status.innerHTML='<span id="practiceMuteMessage" role="status"></span><button id="ffCancel" type="button" hidden>Cancel</button>';document.querySelector('.simple-timeline-head').after(status);message=status.querySelector('span');cancel=status.querySelector('button');cancel.onclick=()=>window.BassBacking.cancel();
   resize=new ResizeObserver(update);resize.observe(root);resize.observe(document.querySelector('.practice-view-head'));resize.observe(document.getElementById('playBtn'));update();
  }
- return {init,update,showControls,setSaveStatus(text,missing=[]){saveStatus=text||'';pending=missing;update();}};
+ return {init,update,showControls,setSaveStatus(text,missing=[],summary=''){saveStatus=text||'';pending=missing;saveSummary=summary;update();}};
 })();

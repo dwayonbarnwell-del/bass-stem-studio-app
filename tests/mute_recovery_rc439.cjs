@@ -8,7 +8,7 @@ function section(source,start,end){
  assert.ok(i>=0&&j>i,start);return source.slice(i,j);
 }
 for(const src of ['fretflow-source/practice-stems.js','fretflow-source/backing.js','fretflow-source/controls.js','ear-source/ear-audio-rc361.js']){
- const url='./'+src+'?v=rc439';
+ const url='./'+src+'?v='+(/controls/.test(src)?'rc441':'rc439');
  assert.ok(html.includes(url)&&sw.includes(url),src);
  new vm.Script(read(src));
 }
@@ -76,12 +76,12 @@ async function clientChecks(){
  cancelled=true;const count=workers.length;await assert.rejects(run(),/cancelled/);assert.equal(workers.length,count);
 }
 function saveChecks(){
- const button={},pending=[],env={saveProjectBtn:button,rememberLastOpenedSession(){},aiStatus(){},
+ const button={},pending=[],env={songStructure:null,structureBusy:false,structureError:'',navigator:{},pendingStructureJob:()=>null,aiState:{},aiProgress:{},saveProjectBtn:button,rememberLastOpenedSession(){},aiStatus(){},
   state:()=>({duration:1}),data:{done:[]},api:{cloudAvailable:()=>false},currentProjectTarget:null,
   window:{BassPracticeControls:{setSaveStatus:(text,missing)=>pending.push(missing.join(','))}}};
  vm.createContext(env);
  vm.runInContext(section(html,' function passageDone(',' function shortError(')+
-  section(html,'  function showProjectSave(','  async function saveBassStudioProject(')+
+  section(html,'  let partialSectionSave=','  async function saveBassStudioProject(')+
   section(html,'  function savedProjectResult(','  async function captureStudyProject(')+
   'window.BassPiano={unfinished};',env);
  const result={target:{filename:'example.bassstudio',hasBassAnalysis:true,hasChordAnalysis:true,duration:250,muteReady:false},
@@ -117,6 +117,7 @@ function displayChecks(){
  state.message='';show(saved,['melody','mute tracks'],'Pending: melody, mute tracks.');
  show('Saving very long filename · 96%',[],'Saving 96%');show(saved,[],'');
  state.message='Mute controls ready.';show(saved,['melody'],'Pending: melody.');
+ api.setSaveStatus(saved,['sections'],'Sections have not been detected.');assert.equal(elements.span.textContent,'Sections have not been detected.');
  state.busy=true;state.message='Preparing mute controls 26%';show(saved,[],state.message);
  state.busy=false;state.message='';show('',[],'');assert.equal(elements.div.hidden,true);
  console.log('PASS status display, retry, write failure priority, pending details, progress, reset');
