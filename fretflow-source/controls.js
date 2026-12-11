@@ -1,6 +1,6 @@
 /* Shared rehearsal controls. Switching views keeps transport and mute state. */
 window.BassPracticeControls=(()=>{
- 'use strict';let saveStatus='',pending=[],saveSummary='';let api,root,controls,strings,stringCard,stringNumber,vocals,status,message,cancel,resize;
+ 'use strict';let saveStatus='',pending=[],saveSummary='';let api,root,controls,strings,stringCard,stringNumber,vocals,status,message,cancel,sections,resize;
  function layout(){const r=document.getElementById('playBtn').getBoundingClientRect();for(const[k,v]of [['--ff-control-w',r.width],['--ff-control-h',r.height]]){const value=Math.round(v*100)/100+'px';if(root.style.getPropertyValue(k)!==value)root.style.setProperty(k,value);}}
  function update(){
   if(!api)return;const s=api.get(),b=window.BassBacking.state(),hasStrings=s.view==='bass'||s.view==='fretflow';
@@ -13,11 +13,13 @@ window.BassPracticeControls=(()=>{
   const saved=saveStatus.startsWith('Saved ');
   const warning=saveStatus.startsWith('Song not saved');
   const waiting=saved&&pending.length?(saveSummary||'Pending: '+pending.join(', ')+'.'):'';
+  const sectionHint=!saveStatus&&s.missingSections?'Open Sections to check the verse and chorus timings.':'';
+  sections.hidden=!(s.loaded&&!b.busy&&(saved&&pending.includes('sections')||sectionHint));
   const routine=/^(saved )?(mute controls|bass mute) ready\.$/i.test(b.message);
   const saving=saveStatus.match(/(\d+%)$/)?.[1];
   const progress=saved||!saveStatus?'':saving?'Saving '+saving:'Saving…';
   const text=warning?saveStatus:b.busy?b.message:
-    (b.message&&!routine)?b.message:waiting||progress||b.message;
+    (b.message&&!routine)?b.message:waiting||progress||sectionHint||b.message;
   if(message.textContent!==text)message.textContent=text;status.hidden=!text&&!b.busy;cancel.hidden=!b.busy;layout();
  }
  function showControls(show=true){
@@ -31,7 +33,7 @@ window.BassPracticeControls=(()=>{
   document.querySelector('.practice-view-head').append(host);controls=host.querySelector('#ffControls');strings=host.querySelector('#ffStrings');stringCard=host.querySelector('#ffStringsCard');stringNumber=host.querySelector('#ffStringNumber');
   controls.onclick=()=>showControls(document.body.classList.contains('practice-controls-hidden'));strings.onchange=()=>{api.setStrings(Number(strings.value));update();};
   vocals=document.createElement('button');vocals.id='vocalPracticeToggle';vocals.type='button';vocals.className='btn stacked-control';vocals.innerHTML='<span aria-hidden="true">🔇</span><span>Vocals</span>';vocals.onclick=()=>void window.BassBacking.toggle('vocals');document.querySelector('.transport-main').append(vocals);
-  status=document.createElement('div');status.id='practiceMuteStatus';status.hidden=true;status.innerHTML='<span id="practiceMuteMessage" role="status"></span><button id="ffCancel" type="button" hidden>Cancel</button>';document.querySelector('.simple-timeline-head').after(status);message=status.querySelector('span');cancel=status.querySelector('button');cancel.onclick=()=>window.BassBacking.cancel();
+  status=document.createElement('div');status.id='practiceMuteStatus';status.hidden=true;status.innerHTML='<span id="practiceMuteMessage" role="status"></span><button id="ffSections" type="button" hidden>Sections</button><button id="ffCancel" type="button" hidden>Cancel</button>';document.querySelector('.simple-timeline-head').after(status);message=status.querySelector('span');sections=status.querySelector('#ffSections');sections.onclick=()=>api.openSections();cancel=status.querySelector('#ffCancel');cancel.onclick=()=>window.BassBacking.cancel();
   resize=new ResizeObserver(update);resize.observe(root);resize.observe(document.querySelector('.practice-view-head'));resize.observe(document.getElementById('playBtn'));update();
  }
  return {init,update,showControls,setSaveStatus(text,missing=[],summary=''){saveStatus=text||'';pending=missing;saveSummary=summary;update();}};

@@ -8,7 +8,7 @@ function section(source,start,end){
  assert.ok(i>=0&&j>i,start);return source.slice(i,j);
 }
 for(const src of ['fretflow-source/practice-stems.js','fretflow-source/backing.js','fretflow-source/controls.js','ear-source/ear-audio-rc361.js']){
- const url='./'+src+'?v='+(/controls/.test(src)?'rc441':'rc439');
+ const url='./'+src+'?v='+(/controls/.test(src)?'rc442':'rc439');
  assert.ok(html.includes(url)&&sw.includes(url),src);
  new vm.Script(read(src));
 }
@@ -108,7 +108,8 @@ function displayChecks(){
  const env={document:{getElementById:element,createElement:element,querySelector:element,body:element('body')},window:{BassBacking:{state:()=>state}},ResizeObserver:class{observe(){}}};
  vm.runInNewContext(ui,env);
  const api=env.window.BassPracticeControls;
- api.init({get:()=>({loaded:true,view:'notes',strings:5})});
+ let opened=0,missingSections=false;
+ api.init({openSections:()=>opened++,get:()=>({loaded:true,view:'notes',strings:5,missingSections})});
  const show=(text,pending,expected)=>{api.setSaveStatus(text,pending);assert.equal(elements.span.textContent,expected);};
  const saved='Saved a very long filename.bassstudio to folder Example.',issue='Mute tracks unavailable. Tap Vocals to retry.';
  state.message=issue;
@@ -118,8 +119,10 @@ function displayChecks(){
  show('Saving very long filename · 96%',[],'Saving 96%');show(saved,[],'');
  state.message='Mute controls ready.';show(saved,['melody'],'Pending: melody.');
  api.setSaveStatus(saved,['sections'],'Sections have not been detected.');assert.equal(elements.span.textContent,'Sections have not been detected.');
+ assert.equal(elements['#ffSections'].hidden,false);elements['#ffSections'].onclick();assert.equal(opened,1);
+ missingSections=true;state.message='';show('',[],'Open Sections to check the verse and chorus timings.');assert.equal(elements['#ffSections'].hidden,false);missingSections=false;
  state.busy=true;state.message='Preparing mute controls 26%';show(saved,[],state.message);
- state.busy=false;state.message='';show('',[],'');assert.equal(elements.div.hidden,true);
+ assert.equal(elements['#ffSections'].hidden,true);state.busy=false;state.message='';show('',[],'');assert.equal(elements.div.hidden,true);
  console.log('PASS status display, retry, write failure priority, pending details, progress, reset');
 }
 (async()=>{

@@ -84,3 +84,6 @@
  body.practice-controls-ready:not(.practice-controls-hidden) :is(#bassPracticeToggle,#clearLoop){grid-column:4!important}
  body.practice-controls-ready:not(.practice-controls-hidden) :is(#vocalPracticeToggle,#songScaleWrap){grid-column:5!important}
 }
+
+#practiceMuteStatus #ffSections{flex:0 0 auto;width:auto!important;min-height:44px;padding:4px 10px}
+#practiceMuteStatus #ffSections[hidden]{display:none!important}
