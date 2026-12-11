@@ -115,8 +115,10 @@ window.BassBacking=(()=>{
    if(!blobs){
     const step=cloud?10:20,rate=44100,total=Math.round(s.duration*rate);
     if(cloud&&!key)throw Error('Secure storage is required for cloud mute processing.');
-    const parts=[[],[],[]];let frames=0;
-    for(let from=0;from*rate<total;from+=step){
+    const starts=Array.from({length:Math.ceil(total/(step*rate))},(_,i)=>i*step);
+    const progressByPart=starts.map(()=>0);
+    let completedFrames=0;
+    const parts=await window.BassImportWorkers.mapInOrder(starts,async(from,index)=>{
      await waitForIdle();if(cancelled())return;
      const count=Math.min(step*rate,total-from*rate),to=Math.min(s.duration,from+step);
      const partId=key&&key+(cloud?':gpu-part:':':part:')+from;
@@ -124,7 +126,13 @@ window.BassBacking=(()=>{
      if(cancelled())return;
      if(!pcm){
       const audioStart=Math.max(0,from-.4),audioEnd=Math.min(s.duration,to+.4);
-      const progress=p=>{const label=(cloud?'Preparing mute controls · RunPod ':'Preparing mute controls ')+Math.min(99,Math.round((from+(to-from)*p/100)/s.duration*100))+'%';if(label!==message){message=label;if(api.progress)api.progress();else changed();}};
+      const progress=p=>{
+       if(cancelled())return;
+       const frames=Math.round(count*p/100);
+       completedFrames+=frames-progressByPart[index];progressByPart[index]=frames;
+       const label=(cloud?'Preparing mute controls · RunPod ':'Preparing mute controls ')+Math.min(99,Math.round(completedFrames/total*100))+'%';
+       if(label!==message){message=label;if(api.progress)api.progress();else changed();}
+      };
       progress(0);
       const audio=cloud?await api.extractCloud(audioStart,audioEnd,partId+':job',cancelled,!target)
         :await api.extract(audioStart,audioEnd,progress,cancelled);
@@ -132,16 +140,18 @@ window.BassBacking=(()=>{
       if(audio.numberOfChannels!==6||audio.sampleRate!==rate)throw Error('Instrumental output is incomplete.');
       await waitForIdle();if(cancelled())return;
       const first=Math.round((from-audioStart)*rate);
-      pcm=parts.map((_,i)=>new Blob([pcmPart(audio,i*2,first,first+count)]));
+      pcm=[0,2,4].map(channel=>new Blob([pcmPart(audio,channel,first,first+count)]));
       if(partId&&api.writePart){
        try{await api.writePart(partId,count,pcm);if(cloud)await api.removePart(partId+':job');}
        catch{/* Retain a paid job ID until its audio has been stored. */}
       }
       if(cancelled())return;
      }
-     pcm.forEach((part,i)=>parts[i].push(part));frames+=count;
-    }
-    blobs=parts.map(p=>wav(p,frames,rate));needsFileSave=true;
+     completedFrames+=count-progressByPart[index];progressByPart[index]=count;
+     return pcm;
+    },cloud?2:1);
+    if(cancelled())return;
+    blobs=[0,1,2].map(channel=>wav(parts.map(part=>part[channel]),total,rate));needsFileSave=true;
     message='Keeping a device copy of the mute audio…';changed();
     if(key){
      try{

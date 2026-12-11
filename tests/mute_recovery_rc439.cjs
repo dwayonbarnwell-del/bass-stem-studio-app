@@ -8,7 +8,7 @@ function section(source,start,end){
  assert.ok(i>=0&&j>i,start);return source.slice(i,j);
 }
 for(const src of ['fretflow-source/practice-stems.js','fretflow-source/backing.js','fretflow-source/controls.js','ear-source/ear-audio-rc361.js']){
- const url='./'+src+'?v='+(/controls/.test(src)?'rc442':'rc439');
+ const url='./'+src+'?v='+(/controls/.test(src)?'rc442':/backing/.test(src)?'rc443':'rc439');
  assert.ok(html.includes(url)&&sw.includes(url),src);
  new vm.Script(read(src));
 }

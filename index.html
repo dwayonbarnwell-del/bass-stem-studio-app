@@ -14494,7 +14494,7 @@ window.BassLibrary=(()=>{
       if(list.children[position]!==item)list.insertBefore(item,list.children[position]||null);
     }
     if(el('libraryStop'))el('libraryStop').hidden=!scanning;
-    for(const id of ['libraryChoose','libraryDevice','libraryReconnect','libraryRefresh','libraryOpenFile','libraryAdd','libraryBatch','libraryExportList'])el(id).disabled=busy;
+    for(const id of ['libraryChoose','libraryDevice','libraryReconnect','libraryRefresh','libraryOpenFile','libraryAudio','libraryAdd','libraryBatch','libraryExportList'])el(id).disabled=busy;
   }
   async function run(fn){
     if(busy)return;stopScan();busy=true;render();
@@ -15286,7 +15286,7 @@ window.BassLibrary=(()=>{
   function build(){
     if(dialog)return;
     dialog=document.createElement('dialog');dialog.id='bassLibraryDialog';dialog.className='bass-library';dialog.setAttribute('aria-labelledby','libraryTitle');
-    dialog.innerHTML='<div class="library-heading"><div><h2 id="libraryTitle">Song library</h2><p id="libraryLocation"></p></div><button id="libraryRefresh" type="button" aria-label="Refresh library" title="Refresh library">↻</button><button id="libraryClose" type="button" aria-label="Close library" title="Close library">×</button></div><div class="library-toolbar"><button id="libraryChoose" type="button">Choose save folder</button><button id="libraryReconnect" type="button">Reconnect folder</button><button id="libraryDevice" type="button">Save in app</button><button id="libraryOpenFile" type="button">Open file</button><button id="libraryAdd" type="button">Import file</button><button id="libraryExportList" type="button">Export list</button><button id="libraryBatch" type="button">Batch ZIP</button><button id="libraryCheck" type="button">Check and fix files</button><button id="libraryStop" type="button" hidden>Stop checking</button></div><label class="library-method">Mute processing <select id="libraryMethod"><option value="device">On this device</option><option value="pilot">RunPod · 1 song (paid)</option><option value="file">RunPod · select file (paid)</option><option value="batch">RunPod · remaining (paid)</option></select></label><p id="libraryCheckStatus" role="status"></p><input id="libraryTrialFile" type="file" accept=".bassstudio,.bssproject,.json" hidden><a id="libraryTrialDownload" class="library-download" hidden>Download prepared song</a><p id="libraryHint"></p><div class="library-filters"><div><label for="librarySearch">Search songs</label><input id="librarySearch" type="search" placeholder="Title, artist, key or BPM" autocomplete="off"></div><div><label for="librarySort">Sort</label><select id="librarySort"><option value="name">Alphabetical (A–Z)</option><option value="recent">Recently saved</option></select></div></div><div class="library-summary"><span id="libraryCount"></span><span id="libraryStatus" role="status" aria-live="polite"></span></div><ul id="librarySongs"></ul><input id="libraryOpenInput" type="file" accept=".bassstudio,.bssproject,.json,application/json" hidden><input id="libraryFiles" type="file" accept=".bassstudio,.bssproject,.json,application/json" multiple hidden>';
+    dialog.innerHTML='<div class="library-heading"><div><h2 id="libraryTitle">Song library</h2><p id="libraryLocation"></p></div><button id="libraryRefresh" type="button" aria-label="Refresh library" title="Refresh library">↻</button><button id="libraryClose" type="button" aria-label="Close library" title="Close library">×</button></div><div class="library-toolbar"><button id="libraryChoose" type="button">Choose save folder</button><button id="libraryReconnect" type="button">Reconnect folder</button><button id="libraryDevice" type="button">Save in app</button><button id="libraryOpenFile" type="button">Open file</button><button id="libraryAudio" type="button">Import audio</button><button id="libraryAdd" type="button">Import projects</button><button id="libraryExportList" type="button">Export list</button><button id="libraryBatch" type="button">Batch ZIP</button><button id="libraryCheck" type="button">Check and fix files</button><button id="libraryStop" type="button" hidden>Stop checking</button></div><label class="library-method">Mute processing <select id="libraryMethod"><option value="device">On this device</option><option value="pilot">RunPod · 1 song (paid)</option><option value="file">RunPod · select file (paid)</option><option value="batch">RunPod · remaining (paid)</option></select></label><p id="libraryCheckStatus" role="status"></p><input id="libraryTrialFile" type="file" accept=".bassstudio,.bssproject,.json" hidden><a id="libraryTrialDownload" class="library-download" hidden>Download prepared song</a><p id="libraryHint"></p><div class="library-filters"><div><label for="librarySearch">Search songs</label><input id="librarySearch" type="search" placeholder="Title, artist, key or BPM" autocomplete="off"></div><div><label for="librarySort">Sort</label><select id="librarySort"><option value="name">Alphabetical (A–Z)</option><option value="recent">Recently saved</option></select></div></div><div class="library-summary"><span id="libraryCount"></span><span id="libraryStatus" role="status" aria-live="polite"></span></div><ul id="librarySongs"></ul><input id="libraryOpenInput" type="file" accept=".bassstudio,.bssproject,.json,application/json" hidden><input id="libraryFiles" type="file" accept=".bassstudio,.bssproject,.json,application/json" multiple hidden>';
     document.body.append(dialog);
     el('libraryExportList').onclick=exportSongList;
     el('libraryCheck').onclick=checkLibrary;
@@ -15303,6 +15303,11 @@ window.BassLibrary=(()=>{
       e.target.value='';e.target.expectedRow=null;
       if(!file)return;
       void run(()=>openPickedProject(file,expected));
+    };
+    el('libraryAudio').onclick=()=>{
+      const reason=hooks.openBlocked?.();
+      if(reason){status(reason);return;}
+      dialog.close();hooks.pickAudio();
     };
     el('libraryAdd').onclick=()=>pickProjects(el('libraryFiles'),addFiles);
     el('libraryBatch').onclick=()=>{window.BassBatch?.show();};
@@ -16131,7 +16136,8 @@ window.BassBatch = (() => {
 <script src="./fretflow-source/practice-stems.js?v=rc439"></script>
 <script src="./fretflow-source/clean-plucks.js?v=rc435"></script>
 <script src="./fretflow-source/bass-evidence.js?v=rc435"></script>
-<script src="./fretflow-source/backing.js?v=rc439"></script>
+<script src="./ai-source/import-workers.js?v=rc443"></script>
+<script src="./fretflow-source/backing.js?v=rc443"></script>
 <script src="./fretflow-source/view.js?v=rc411"></script>
 <script src="./fretflow-source/controls.js?v=rc442"></script>
 <script src="./song-view/core.js?v=rc308"></script>
@@ -16139,7 +16145,7 @@ window.BassBatch = (() => {
 <script>
 (() => {
   'use strict';
-  const APP_VERSION='RC442';
+  const APP_VERSION='RC443';
   // Compatibility for previously saved loop projects; loop sharing has been removed.
   function validLegacySharedLoop(project){
     const r=project?.sharedLoop;
@@ -16492,7 +16498,7 @@ window.BassBatch = (() => {
       pending.parts=[];for(let start=range.start;start<range.end;start+=ANALYSIS_PART_SECONDS){const end=Math.min(range.end,start+ANALYSIS_PART_SECONDS),index=pending.parts.length;
         pending.parts.push({index,label:`S${index+1}`,coreStart:start,coreEnd:end,audioStart:Math.max(0,start-1),audioEnd:Math.min(buffer.duration,end+1),id:null});}
       savePendingRunPodJob(pending);aiBusy=true;aiAnalyse.disabled=true;
-      await submitPendingAnalysisParts(pending,key,file,session);assertSongSession(session);const results=await collectPendingAnalysisParts(pending,key,session);assertSongSession(session);
+      const results=await runBassAnalysisParts(pending,key,file,session);assertSongSession(session);
       await applySectionAnalysis(pending,results,session);assertSongSession(session);clearPendingRunPodJob();
       aiStatus('Selection updated',100);toolsMessage('Selection updated. Your corrections are kept.');
     }catch(error){if(session!==songSession)return;toolsMessage(error.message||'Selection analysis could not finish.');}
@@ -18718,14 +18724,15 @@ window.BassBatch = (() => {
   function analysisMp3SampleRate(sampleRate,kbps){
     // LameJS's automatic downsampler produces silence at these low bitrates.
     // Resample explicitly with Web Audio before encoding the temporary upload.
-    return kbps<80 ? Math.min(sampleRate,kbps<48?16000:22050) : sampleRate;
+    const ceiling=kbps<80?Math.min(sampleRate,kbps<48?16000:22050):sampleRate;
+    return [48000,44100,32000,24000,22050,16000,12000,11025,8000].find(rate=>rate<=ceiling)||8000;
   }
 
   async function encodeAudioBufferForAnalysis(audioBuffer,kbps,startSeconds=0,endSeconds=null,progressLabel='',session=songSession,wanted=null){
     const lame=await ensureLargeSongEncoder();
     assertSongSession(session);
     const targetRate=analysisMp3SampleRate(Math.round(audioBuffer.sampleRate||44100),kbps);
-    if(targetRate<audioBuffer.sampleRate){
+    if(targetRate!==audioBuffer.sampleRate){
       const from=clamp(Number(startSeconds)||0,0,audioBuffer.duration);
       const to=clamp(endSeconds==null?audioBuffer.duration:Number(endSeconds),from,audioBuffer.duration);
       if(to-from<.25)throw new Error('This song part is too short to analyse.');
@@ -19843,10 +19850,11 @@ window.BassBatch = (() => {
   function buildAnalysisPartPlan(file){
     if(!buffer||!Number.isFinite(buffer.duration)||buffer.duration<=0)return [];
     const duration=Number(buffer.duration);
-    const count=Math.max(1,Math.ceil(duration/ANALYSIS_PART_SECONDS));
+    // Very short clips use the original upload. Give each half of a song at least 30 seconds of musical context.
+    const count=Math.max(duration>=60?2:1,Math.ceil(duration/ANALYSIS_PART_SECONDS));
     return Array.from({length:count},(_,i)=>{
-      const coreStart=i*ANALYSIS_PART_SECONDS;
-      const coreEnd=Math.min(duration,(i+1)*ANALYSIS_PART_SECONDS);
+      const coreStart=duration*i/count;
+      const coreEnd=i===count-1?duration:duration*(i+1)/count;
       const audioStart=Math.max(0,coreStart-(i>0?ANALYSIS_PART_OVERLAP:0));
       const audioEnd=Math.min(duration,coreEnd+(i<count-1?ANALYSIS_PART_OVERLAP:0));
       return {index:i,label:`P${i+1}`,coreStart,coreEnd,audioStart,audioEnd,id:null};
@@ -19890,9 +19898,6 @@ window.BassBatch = (() => {
   async function submitPendingAnalysisParts(pending,key,file,session=songSession,onlyIndex=null,prepared=null){
     assertSongSession(session);
     const total=pending.parts.length;
-    await cacheAudioForRecovery(file);
-    assertSongSession(session);
-
     for(let i=0;i<total;i++){
       const part=pending.parts[i];
       if(onlyIndex!==null&&part.index!==onlyIndex)continue;
@@ -20311,17 +20316,28 @@ window.BassBatch = (() => {
         throw Error(part.label+' needs review before continuing analysis.');
       }
     }
-    // Persist each job ID before sending the next passage. Collect in song order.
-    for(const [i,part] of pending.parts.entries()){
-      assertSongSession(session);
-      await submitPendingAnalysisParts(pending,key,file,session,part.index);
-      if(i>0){
-        const previous=pending.parts[i-1];
-        results.push(...await collectPendingAnalysisParts(pending,key,session,previous.index));
-      }
-    }
-    const last=pending.parts.at(-1);
-    if(last)results.push(...await collectPendingAnalysisParts(pending,key,session,last.index));
+    await cacheAudioForRecovery(file);
+    assertSongSession(session);
+    // Collect accepted jobs first. Serialise phone encoding and upload until each ID is saved.
+    // Either free worker may then take the next passage, even if an earlier result is slow.
+    const order=pending.parts.map((part,index)=>({part,index})).sort((a,b)=>Number(!!b.part.id)-Number(!!a.part.id));
+    let upload=Promise.resolve(),stopped=false;
+    await window.BassImportWorkers.mapInOrder(order,({part,index})=>window.BassImportWorkers.run(async()=>{
+      if(stopped)return;
+      try{
+        assertSongSession(session);
+        if(!part.id){
+          upload=upload.then(()=>{
+            assertSongSession(session);
+            if(!stopped)return submitPendingAnalysisParts(pending,key,file,session,part.index);
+          });
+          await upload;
+          if(!part.id)return;
+        }
+        const [result]=await collectPendingAnalysisParts(pending,key,session,part.index);
+        results[index]=result;
+      }catch(error){stopped=true;throw error;}
+    }));
     return results;
   }
 
@@ -21544,7 +21560,13 @@ window.BassBatch = (() => {
   renderBassFretboard();
   let practiceClient=null;
   function releasePracticeWorker(reason){practiceClient?.release(reason);}
-  async function cloudLibraryPart(source,start,end,recordId,apiKey,stop,deferReview=false){
+  function cloudLibraryPart(source,start,end,recordId,apiKey,stop,deferReview=false){
+    return window.BassImportWorkers.run(()=>{
+      if(stop())throw Error('Check stopped.');
+      return processCloudLibraryPart(source,start,end,recordId,apiKey,stop,deferReview);
+    });
+  }
+  async function processCloudLibraryPart(source,start,end,recordId,apiKey,stop,deferReview){
     const rate=44100,frames=Math.ceil((end-start)*rate),api='https://api.runpod.ai/v2/'+encodeURIComponent(RUNPOD_ENDPOINT);
     const decoder=new OfflineAudioContext(2,frames,rate);
     let record=await recoveryStore('results',s=>s.get(recordId));
@@ -21618,13 +21640,19 @@ window.BassBatch = (() => {
     if(cloud&&!apiKey)throw Object.assign(Error('Connect RunPod to use cloud processing.'),{httpStatus:401});
     const partSeconds=cloud?10:20;
     const source=await ctx.decodeAudioData(bytes.buffer);
-    const pieces=[[],[],[]],rate=44100,total=Math.round(source.duration*rate);
+    const rate=44100,total=Math.round(source.duration*rate);
     const pitched=project.analysis.notes.filter(n=>!n.manual&&Number.isFinite(n.start)&&Number.isFinite(n.end)).sort((a,b)=>a.start-b.start);
     const cached=key?await recoveryStore('results',s=>s.get(key)).catch(()=>null):null;
     const complete=cached?.blobs?.length===3&&cached.blobs.every(b=>b.size===44+total*4)&&
       (await Promise.all(cached.blobs.map(b=>window.BassBacking.validWav(b,source.duration).catch(()=>false)))).every(Boolean);
-    let cursor=0;
-    for(let first=0;first<total;first+=partSeconds*rate){
+    const starts=Array.from({length:Math.ceil(total/(partSeconds*rate))},(_,i)=>i*partSeconds*rate);
+    const notesByPart=starts.map(()=>[]);
+    for(const note of pitched){
+      const index=Math.max(0,Math.floor(note.start/partSeconds));
+      if(note.start<total/rate&&index<starts.length)notesByPart[index].push(note);
+    }
+    let completed=0;
+    const pieces=await window.BassImportWorkers.mapInOrder(starts,async(first,index)=>{
       if(stop())throw Error('Check stopped.');
       const last=Math.min(total,first+partSeconds*rate),start=Math.max(0,first/rate-.4);
       const id=key&&key+(cloud?':gpu-part:':':part:')+first/rate,count=last-first;
@@ -21636,7 +21664,7 @@ window.BassBatch = (() => {
         audio=cloud?await cloudLibraryPart(source,start,end,id+':job',apiKey,stop,deferReview):await separatePracticeStem(start,end,
         p=>progress(Math.min(99,Math.floor((first+(last-first)*p/100)*100/total))),stop,'rehearsal',source);
         const offset=Math.round(first-start*rate);
-        pcm=pieces.map((_,i)=>new Blob([window.BassBacking.pcmPart(audio,i*2,offset,offset+count)]));
+        pcm=[0,2,4].map(channel=>new Blob([window.BassBacking.pcmPart(audio,channel,offset,offset+count)]));
         if(id){
           const write=recoveryStore('results',s=>s.put({id,frames:count,parts:pcm}));
           if(cloud){
@@ -21647,8 +21675,7 @@ window.BassBatch = (() => {
           else await write.catch(()=>{});
         }
       }
-      const candidates=[];
-      while(cursor<pitched.length&&pitched[cursor].start<last/rate)candidates.push(pitched[cursor++]);
+      const candidates=notesByPart[index];
       if(candidates.length){
         let mono;
         if(audio)mono={sampleRate:rate,length:audio.length,numberOfChannels:2,getChannelData:i=>audio.getChannelData(i+2)};
@@ -21658,10 +21685,13 @@ window.BassBatch = (() => {
         const checked=await markBassSlides(local,mono,()=>!stop());
         checked.forEach((n,i)=>{if(n.slideDirection)candidates[i].slideDirection=n.slideDirection;});
       }
-      pcm.forEach((part,i)=>pieces[i].push(part));
-      progress(Math.floor(last*99/total));
-    }
-    const tracks=pieces.map(parts=>window.BassBacking.wav(parts,total,rate));
+      completed+=count;
+      progress(Math.floor(completed*99/total));
+      return pcm;
+    },cloud?2:1);
+    if(stop())throw Error('Check stopped.');
+    const tracks=[0,1,2].map(channel=>window.BassBacking.wav(pieces.map(part=>part[channel]),total,rate));
+
     const backing=await window.BassBacking.packLibraryTracks(tracks,total,source.duration,stop);
     return {backing,async clearParts(){
       if(key)for(let first=0;first<total;first+=partSeconds*rate){
@@ -21748,7 +21778,9 @@ window.BassBatch = (() => {
     }
     const key=await getRunPodKey();check();if(!key)throw Error('Analysis key not entered');
     aiBusy=true;updateProjectButtons();
+    let releaseWorker;
     try{
+      releaseWorker=await window.BassImportWorkers.acquire();check();
       if(!job.id){
         await cacheAudioForRecovery(file);check();status('Preparing melody');
         const upload=await prepareAnalysisPartUpload(file,{audioStart:part.from,audioEnd:part.to,coreStart:part.start,coreEnd:part.end,label:'Melody'},Math.ceil(buffer.duration/180),session);
@@ -21772,7 +21804,7 @@ window.BassBatch = (() => {
         if(['FAILED','CANCELLED','TIMED_OUT'].includes(state)){job.failed=state;await checkpoint();throw Error('Melody passage '+state.toLowerCase()+'. Choose Find melody to review and retry');}
         await new Promise(r=>setTimeout(r,3000));
       }
-    }finally{if(session===songSession){aiBusy=false;updateProjectButtons();}}
+    }finally{releaseWorker?.();if(session===songSession){aiBusy=false;updateProjectButtons();}}
   }
 
   // Imported audio owns one automatic sequence; batch and recovery keep their own runners.
@@ -22705,7 +22737,7 @@ window.BassBatch = (() => {
     structureStartedAt=Date.now();clearInterval(structureTimer);structureTimer=setInterval(renderStructureProgress,1000);
     renderRepeatChooser();updateLoopUI();refreshSectionSaveStatus();
     structurePromise=(async()=>{
-      let pending=pendingStructureJob();
+      let pending=pendingStructureJob(),releaseWorker;
       try{
         const audioId=await structureAudioIdentity(file);assertSongSession(session);structureAudioId=audioId;
         pending=pendingStructureJob();
@@ -22722,11 +22754,12 @@ window.BassBatch = (() => {
         if(!key){structureError='Connect once with Find sections. Future imports will find sections automatically.';return false;}
         let result;
         if(pending?.unconfirmed)throw new Error('The section upload has no confirmed reply. Tap Find sections to review it before retrying.');
+        if(!matchesStructureJob(pending)&&!allowNewJob){structureError='Saved section results were not found. A new request needs approval.';return false;}
+        releaseWorker=await window.BassImportWorkers.acquire();assertSongSession(session);
         if(matchesStructureJob(pending)){
           structureStartedAt=pending.startedAt||structureStartedAt;setStructureStage('Checking song sections…');
         }
         if(!matchesStructureJob(pending)){
-          if(!allowNewJob){structureError='Saved section results were not found. A new request needs approval.';return false;}
           // Always use /run for sections. /runsync can time out without a
           // recoverable job ID and has a much shorter result retention window.
           let upload=file;
@@ -22794,6 +22827,7 @@ window.BassBatch = (() => {
           error?.httpStatus?'Sections are temporarily unavailable. Please try again.':String(error?.message||'Could not find sections.');
         return false;
       }finally{
+        releaseWorker?.();
         if(session===songSession){clearInterval(structureTimer);structureTimer=null;structureBusy=false;structurePolling=false;structurePromise=null;renderRepeatChooser();updateLoopUI();refreshSectionSaveStatus();}
       }
     })();
@@ -23462,7 +23496,7 @@ window.BassBatch = (() => {
 
   // ---------- Controls ----------
   refreshNoteNumberToggle();refreshStemMixerUI();updatePracticeLayoutState(true);
-  window.BassLibrary.init({prepareLibraryBacking,batchPlaybackFile:async file=>{ensureCtx();return (await window.BassMedia.open(file,ctx,{batchImport:true})).file;},open:(file,options)=>importBassStudioProject(file,{findSections:false,...options}),openBlocked:()=>window.BassBatch?.isRunning()?'Finish the batch before opening a song.':aiBusy&&!window.BassBacking?.state().busy?'Analysis is running. Wait for it to finish before opening another song.':null,openPractice:file=>importBassStudioProject(file,{findSections:false,practiceOnly:true}),isBusy:()=>songImportBusy||aiBusy||projectSaveBusy});
+  window.BassLibrary.init({pickAudio:()=>chooseImportFile('audio'),prepareLibraryBacking,batchPlaybackFile:async file=>{ensureCtx();return (await window.BassMedia.open(file,ctx,{batchImport:true})).file;},open:(file,options)=>importBassStudioProject(file,{findSections:false,...options}),openBlocked:()=>window.BassBatch?.isRunning()?'Finish the batch before opening a song.':aiBusy&&!window.BassBacking?.state().busy?'Analysis is running. Wait for it to finish before opening another song.':null,openPractice:file=>importBassStudioProject(file,{findSections:false,practiceOnly:true}),isBusy:()=>songImportBusy||aiBusy||projectSaveBusy});
   // GET /health checks connection without submitting a paid analysis.
   async function checkBatchRunPodConnection(){
     const key=await getRunPodKey();

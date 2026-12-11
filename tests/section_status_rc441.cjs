@@ -22,7 +22,7 @@ function fixture(){
     structureBusy:false,structurePolling:false,structurePromise:null,structureTimer:null,structureError:'',savedSectionRanges:false,
     structureStage:'',songStructure:null,structureAudioId:'',structureStartedAt:0,structureReadyNotice:false,
     autoWriting:false,projectSaveBusy:false,job:null,key:'example',cached:null,
-    window:{BassBatch:{isRunning:()=>false},BassPiano:{unfinished:()=>false},
+    window:{BassImportWorkers:{acquire:async()=>()=>{}},BassBatch:{isRunning:()=>false},BassPiano:{unfinished:()=>false},
       BassPracticeControls:{setSaveStatus:(detail,missing,summary)=>messages.push(summary)}},
     navigator:{onLine:true},document:{visibilityState:'visible'},RUNPOD_ENDPOINT:'example',RUNPOD_RUN_RAW_SAFE_BYTES:1000,
     setInterval:()=>1,clearInterval(){},updateAnalysisToolsState(){},renderRepeatChooser(){},updateLoopUI(){},
