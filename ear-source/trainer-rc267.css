@@ -587,3 +587,13 @@
  #earTrainerDialog #earCustomFlow #flowPass {width:auto!important;min-width:68px!important;padding-inline:6px!important}
 
  #earTrainerDialog #earCustomFlow #flowPassLength {width:auto!important;min-width:78px!important;padding-inline:5px!important}
+
+@layer bass-ear-267 {
+ #earTrainerDialog #earCustomFlow .flow-picker{grid-template-columns:minmax(0,1fr) 44px 44px}
+ #earTrainerDialog #earCustomFlow #flowLineTools:not([hidden]){display:flex;gap:6px;margin:8px 0}
+ #earTrainerDialog #earCustomFlow #flowLineTools button{flex:1;padding-inline:2px!important;font-size:13px!important}
+ #earTrainerDialog #earCustomFlow #flowLineTools #flowAll{flex:1.2;background:#1b5047!important;border-color:#74b6a9!important}
+ #earTrainerDialog #earCustomFlow #flowLinePanel:not([hidden]){margin:8px 0;padding:10px;background:#112b40;border-radius:10px}
+ #earTrainerDialog #earCustomFlow #flowLineError{color:#ffdc9b;font-size:13px}
+ #earTrainerDialog #earCustomFlow #flowLineError:empty{display:none}
+}

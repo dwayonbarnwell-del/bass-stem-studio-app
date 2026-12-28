@@ -2,7 +2,7 @@
 window.BassRehearsal=(()=>{
  'use strict';
  const C=window.BassRehearsalCore;
- const H=window.BassRehearsalHarmony;
+ const H=window.BassRehearsalHarmony,L=window.BassCommonLines;
  const R=C.repeat,E=window.BassEarAudio;
  const fmt=time=>{const hundredths=Math.round(time*100);return Math.floor(hundredths/6000)+':'+(hundredths%6000/100).toFixed(2).padStart(5,'0');};
  const minutesSeconds=time=>Math.floor(time/60)+':'+String(Math.floor(time)%60).padStart(2,'0');
@@ -153,7 +153,10 @@ window.BassRehearsal=(()=>{
   const previous=ranked[Number($('rehearsalPassage').value)];
   const custom=$('rehearsalPassage').value==='custom';
   song=next;
-  if(!changed)return;
+  if(!changed){
+   if(song?.buffer&&L&&$('rehearsalPattern').dataset.lineVersion!==String(L.version))patterns();
+   return;
+  }
   passageRevision=revision;
   resetClip();
   if(newSong){
@@ -306,6 +309,7 @@ window.BassRehearsal=(()=>{
   for(const loop of pool)drums.add(new Option(loop.title+(loop.recreated?' · Recreated':''),loop.id));
   if(pool.some(loop=>loop.id===previousBeat))drums.value=previousBeat;
   const picker=$('rehearsalPattern'),previous=!preferBest&&picker.dataset.style===style?picker.value:'';
+  const shared=L?.find(picker.value);
   const previousKind=featured.find(row=>row.id===picker.value)?.kind;
   picker.dataset.style=style;
   featured=shapes(style,context?.grid,context?.rhythm,chosen==='auto');
@@ -326,7 +330,10 @@ window.BassRehearsal=(()=>{
    choices.unshift(original);
   }
   picker.replaceChildren(...choices);picker.add(new Option('Roots','roots'));window.BassStudyDisplay.sortMenu(picker);
-  if(chosen!=='auto'&&(previous==='roots'||featured.some(p=>p.id===previous)))picker.value=previous;
+  L?.groups(picker);
+  if(L)picker.dataset.lineVersion=String(L.version);
+  if(shared)picker.value=shared.id;
+  else if(chosen!=='auto'&&(previous==='roots'||featured.some(p=>p.id===previous)))picker.value=previous;
   else if(preferBest&&previousKind&&featured.some(row=>row.kind===previousKind))picker.value=featured.find(row=>row.kind===previousKind).id;
   else picker.value=choices[0]?.value || featured[0]?.id || 'roots';
   sourceDetails();
@@ -336,12 +343,15 @@ window.BassRehearsal=(()=>{
   const output=$('rehearsalSource');if(!output)return;
   const value=$('rehearsalPattern').value,row=featured.find(r=>r.id===value);
   const info=row&&window.BassRehearsalIdeas?.describe(row);
-  output.textContent=info?'Adapted':value==='song-bass'?'Original':value==='roots'?'Chords':row?.recorded?'Adapted':'';
+  output.textContent=L?.find(value)?(value.startsWith('mine/')?'My line':'Common'):info?'Adapted':value==='song-bass'?'Original':value==='roots'?'Chords':row?.recorded?'Adapted':'';
+  if(clip&&!clip.grid?.points?.length&&L?.find(value))output.textContent='Roots only. Set BPM.';
   output.title=info?info.detail+(info.original?' · '+info.original:''):value==='song-bass'?'Original song bassline':'';
  }
 
  function originalPlan(){
   if($('rehearsalPattern').value==='song-bass')return clip.bassNotes;
+  const shared=L?.find($('rehearsalPattern').value);
+  if(shared)return L.fit(clip,shared,$('rehearsalFill').value);
   const pattern=featured.find(p=>p.id===$('rehearsalPattern').value);
   if(window.BassRehearsalIdeas)return window.BassRehearsalIdeas.fit(clip,pattern,$('rehearsalFill').value,'all',featured);
   return C.fit({...clip,shape:pattern?.shape,recorded:pattern?.recorded,

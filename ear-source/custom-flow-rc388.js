@@ -3,6 +3,7 @@ window.BassCustomFlow=(()=>{
  'use strict';
  const P=window.BassPracticeCore,F=window.BassFillCore,H=window.BassAccompaniment,G=window.BassStudyGroups;
  const U=window.BassUploadedCore,D=window.BassPracticeCatalogue,S=window.BassPracticeSeries,N=window.BassStudyDisplay;
+ const L=window.BassCommonLines;
  const storage='bass-ear-custom-flow-v1',kinds={basslines:'Basslines',fills:'Fills',runs:'Runs'};
  const families={'World Methods':'world-method','Bass Lady':'bass-lady',Bassmatics:'bassmatics'};
  const pc=n=>(n%12+12)%12,compare=(a,b)=>a.label.localeCompare(b.label,'en',{numeric:true});
@@ -11,8 +12,15 @@ window.BassCustomFlow=(()=>{
  const state={genre:'worship',key:0,mode:'major',bpm:96,beat:'',degrees:[1,5,6,5,1],choices:[],passing:[],lengths:[4,4,4,4,4]};
  const el=id=>host.querySelector('#flow'+id);
  let numbers=false;
+ function pitchName(n){
+  // Spell notes in the same key as the scale degrees on the numbers view.
+  const relative=pc(state.key+(state.mode==='minor'?3:0)),p=pc(n);
+  if([1,3,5,8,10].includes(relative))return ({1:'D♭',6:'G♭'})[p]||F.names[p];
+  if(relative===0)return F.names[p];
+  return ({3:'D♯',8:'G♯',10:'A♯'})[p]||F.names[p];
+ }
  function noteLabel(midi,octave=false){
-  if(!numbers)return octave?F.note(midi):F.names[pc(midi)];
+  if(!numbers)return pitchName(midi)+(octave?Math.floor(midi/12)-1:'');
   const scale=F.scales[state.mode],offset=pc(midi-state.key),index=scale.indexOf(offset);
   if(index>=0)return String(index+1);
   if(offset===11)return '♯7';
@@ -111,7 +119,7 @@ window.BassCustomFlow=(()=>{
   try{
    const s=JSON.parse(localStorage.getItem(storage)),degrees=s.degrees;
    if(validSavedDegrees(degrees)&&Number.isInteger(s.key)&&s.key>=0&&s.key<12&&['major','minor'].includes(s.mode)&&s.bpm>=40&&s.bpm<=220&&Array.isArray(s.choices))
-    {fresh=false;Object.assign(state,{degrees,lengths:savedLengths(s),passing:savedPassing(s),key:s.key,mode:s.mode,bpm:Number(s.bpm),genre:s.genre,beat:s.beat,choices:s.choices.slice(0,15)});}
+    {fresh=false;Object.assign(state,{degrees,lengths:savedLengths(s),passing:savedPassing(s),key:s.key,mode:s.mode,bpm:Number(s.bpm),genre:s.genre,beat:s.beat,choices:s.choices.slice(0,15),loopLine:s.loopLine});}
   }catch{}
  }
  function library(){
@@ -143,7 +151,8 @@ window.BassCustomFlow=(()=>{
   }
   return genres;
  }
- function allowed(i){
+ function allowed(i){return genreChoices(i).concat(L?.rows()||[]);}
+ function genreChoices(i){
   if(state.degrees[i]===state.degrees[i+1])return [{id:'hold',kind:'basslines',label:'Hold chord'},...rows.filter(r=>r.kind==='basslines')];
   return rows.filter(r=>r.kind==='basslines'||G.supports(r.kind,r.idea,state.degrees[i],state.degrees[i+1]));
  }
@@ -230,6 +239,14 @@ window.BassCustomFlow=(()=>{
    return {...n,beat,midi:n.midi+delta,...Number.isFinite(n.slideFrom)?{slideFrom:n.slideFrom+delta}:{},length:Math.min(n.length,4-beat)};
   });
  }
+ function flowChord(i){
+  const s=F.scales[state.mode],d=state.degrees[i],root=degree(s,d);
+  return {rootPc:pc(state.key+root),quality:degree(s,d+4)-root===6?'dim':degree(s,d+2)-root===3?'min':'maj'};
+ }
+ function commonBar(row,i,to){
+  const key={tonic:state.key,scale:F.scales[state.mode]};
+  return L.spanNotes(row,flowChord(i),flowChord(to),key,true,state.lengths[i]);
+ }
  function patternNotes(i){
   if(state.choices[i]==='hold')return [{beat:0,length:3.7,midi:36+pc(state.key+degree(F.scales[state.mode],state.degrees[i])),velocity:92}];
   const r=rows.find(r=>r.id===state.choices[i]);if(!r)throw Error('Choose an available pattern for each change.');
@@ -237,6 +254,8 @@ window.BassCustomFlow=(()=>{
  }
  function notes(i){
   const length=state.lengths[i],root=36+pc(state.key+degree(F.scales[state.mode],state.degrees[i]));
+  const line=L?.find(state.choices[i]);
+  if(line)return commonBar(line,i,i+1);
   if(length<=1)return [{beat:0,length:length*.92,midi:root,velocity:84}];
   const phrase=patternNotes(i),factor=length/4;
   return length===4?phrase:phrase.map(n=>({...n,beat:n.beat*factor,length:n.length*factor}));
@@ -262,18 +281,28 @@ window.BassCustomFlow=(()=>{
   }
   el('Degrees').value=writtenProgression();offset=0;hydrate();update();
  }
+ function wholeLine(){
+  const line=L?.find(state.choices[0]);
+  return line&&state.choices.every((id,i)=>state.passing.includes(i)||id===line.id)?line:null;
+ }
  function plan(single){
   const first=single?selected:0,degrees=single?state.degrees.slice(selected,selected+(hasPassing(selected)?3:2)):state.degrees;
   const bass=[],chords=[],scale=F.scales[state.mode];
+  const loopLine=!single&&state.loopLine&&state.loopLine===wholeLine()?.id?wholeLine():null;
+  const common=degrees.slice(1).every((_,i)=>L?.find(state.choices[first+i])||state.passing.includes(first+i))&&!!L;
   let beat=0;
   degrees.forEach((d,i)=>{
    const length=state.lengths[first+i],root=36+pc(state.key+degree(scale,d));
    for(const k of [0,2,4])chords.push({beat,length:length*.95,midi:48+state.key+degree(scale,d+k),velocity:52});
-   if(i===degrees.length-1)bass.push({beat,length:length*.9,midi:root,velocity:94});
-   else for(const n of notes(first+i))bass.push({...n,beat:n.beat+beat});
+   if(i===degrees.length-1&&loopLine&&length>1){
+    for(const n of commonBar(loopLine,first+i,0))bass.push({...n,beat:n.beat+beat});
+   }else if(i===degrees.length-1)bass.push({beat,length:length*.9,midi:common?L.voice(root):root,velocity:94});
+   else for(const n of notes(first+i))bass.push({...n,beat:n.beat+beat,...common&&state.passing.includes(first+i)&&length<=1?{midi:L.voice(n.midi)}:{} });
    beat+=length;
   });
-  return window.BassRegister.plan({kind:'custom',timedChanges:state.lengths.some(n=>n!==4),practiceStyle:state.genre,bpm:state.bpm,beats:beat,bass,chords});
+  const result={kind:'custom',timedChanges:state.lengths.some(n=>n!==4),practiceStyle:state.genre,bpm:state.bpm,beats:beat,bass,chords};
+  // An octave shift is unnecessary for common lines already voiced from B1.
+  return common&&bass.every(n=>n.midi>=35&&n.midi<=59)?{...result,bassShift:0,bassRevoiced:false}:window.BassRegister.plan(result);
  }
  const namedPrefix='bass-ear-flow-arrangement/';
  function savedMenu(value=''){
@@ -300,7 +329,7 @@ window.BassCustomFlow=(()=>{
   try{
    const s=JSON.parse(localStorage.getItem(namedPrefix+name));
    if(!s||!validSavedDegrees(s.degrees)||!Array.isArray(s.choices)||!catalogue.has(s.genre)||!Number.isInteger(s.key)||s.key<0||s.key>11||!['major','minor'].includes(s.mode)||!Number.isFinite(s.bpm)||s.bpm<40||s.bpm>220)throw Error();
-   stop();Object.assign(state,{genre:s.genre,key:s.key,mode:s.mode,bpm:s.bpm,beat:s.beat,degrees:s.degrees,lengths:savedLengths(s),passing:savedPassing(s),choices:s.choices});fresh=false;selected=0;
+   stop();Object.assign(state,{genre:s.genre,key:s.key,mode:s.mode,bpm:s.bpm,beat:s.beat,degrees:s.degrees,lengths:savedLengths(s),passing:savedPassing(s),choices:s.choices,loopLine:s.loopLine});fresh=false;selected=0;
    open();el('Name').value=name;savedMenu(name);save();
    el('Status').textContent=s.choices.join()===state.choices.join()&&s.beat===state.beat?'Opened '+name+'.':'Opened '+name+'. An unavailable beat or pattern was replaced.';
   }catch{el('Status').textContent='This saved progression could not be opened.';}
@@ -312,9 +341,10 @@ window.BassCustomFlow=(()=>{
   let start=0;
   const bars=degrees.map((d,i)=>{
    const idx=(single?selected:0)+i,row=i<degrees.length-1&&rows.find(r=>r.id===state.choices[idx]);
+   const line=L?.find(i===degrees.length-1?(!single&&state.loopLine===wholeLine()?.id?state.loopLine:null):state.choices[idx]);
    const third=degree(scale,d+2)-degree(scale,d),fifth=degree(scale,d+4)-degree(scale,d);
    const beat=start;start+=state.lengths[idx];
-   return {beat,idx,degree:d,rootPc:pc(state.key+degree(scale,d)),chord:F.names[pc(state.key+degree(scale,d))]+(fifth===6?'dim':third===3?'m':''),pattern:row?({fills:'Fill',runs:'Run',basslines:'Bassline'}[row.kind]+' · '+row.label):i<degrees.length-1?'Hold chord':'Landing',kind:row?.kind};
+   return {beat,idx,degree:d,rootPc:pc(state.key+degree(scale,d)),chord:pitchName(state.key+degree(scale,d))+(fifth===6?'dim':third===3?'m':''),pattern:line?line.label:row?({fills:'Fill',runs:'Run',basslines:'Bassline'}[row.kind]+' · '+row.label):i<degrees.length-1?'Hold chord':'Landing',kind:line?'basslines':row?.kind};
   });
   return {bars,p};
  }
@@ -334,7 +364,8 @@ window.BassCustomFlow=(()=>{
    panel.hidden=true;el('ShowSave').setAttribute('aria-expanded','false');el('PlaySave').setAttribute('aria-expanded','false');
   }
   host.dataset.focus=String(on);el('Visual').hidden=!on;el('Setup').hidden=on;el('Notes').hidden=on;
-  if(on)document.getElementById('earContent').scrollTop=0;
+  el('LineTools').hidden=on||!L;
+  if(on){linePanel(false);document.getElementById('earContent').scrollTop=0;}
  }
  function barAt(beat){return Math.max(0,score.bars.findLastIndex(b=>b.beat<=beat));}
  function installScore(value){
@@ -368,7 +399,10 @@ window.BassCustomFlow=(()=>{
    score.p.bass.slice(page*25,page*25+25).forEach((n,i)=>{
     const root=score.bars[barAt(n.beat)].rootPc;
     const card=window.BassFillTrainer.noteCard(n,page*25+i,root,window.BassFillTrainer.preview);
-    if(numbers){
+    if(!numbers){
+     card.textContent=noteLabel(n.midi,true);card.title=card.title.replace(F.note(n.midi),card.textContent);
+     card.setAttribute('aria-label','Hear '+card.textContent);
+    }else{
      card.textContent=noteLabel(n.midi);card.title=card.textContent+' · '+card.title;
      card.setAttribute('aria-label','Hear degree '+card.textContent);
     }
@@ -495,7 +529,13 @@ window.BassCustomFlow=(()=>{
    for(const r of pool.filter(r=>r.kind===kind))group.append(new Option(r.label,r.id));
    if(group.children.length)select.append(group);
   }
+  L?.groups(select);
   select.value=state.choices[selected]||'';
+  const line=L?.find(select.value);
+  el('All').textContent=line?'All changes':'Common lines';
+  el('All').title=line?'Use this line throughout the flow':'Try a common bassline';
+  el('All').disabled=!!line&&line===wholeLine()&&state.loopLine===line.id;
+  el('RemoveLine').hidden=line?.kind!=='mine';
   const can=!!select.value&&!!state.beat;
   el('Change').disabled=!can;el('Play').disabled=!state.beat||state.choices.some(id=>!id);
   el('Prev').disabled=el('Next').disabled=select.length<2;
@@ -514,6 +554,7 @@ window.BassCustomFlow=(()=>{
   actions();
  }
  function update(){
+  if(state.loopLine!==wholeLine()?.id)delete state.loopLine;
   save();draw();
   if(beatRequest)void previewBeat();
   if(playing)void play(playing);
@@ -545,6 +586,50 @@ window.BassCustomFlow=(()=>{
   options(el('Genre'),genres,state.genre);el('Key').value=state.key+'/'+state.mode;el('Bpm').value=state.bpm;
   el('Degrees').value=writtenProgression();hydrate();draw();
  }
+ function linePanel(open){
+  el('LinePanel').hidden=!open;el('AddLine').setAttribute('aria-expanded',String(open));
+  el('AddLine').textContent=open?'Cancel':'+ My line';el('LineError').textContent='';
+  if(open)el('Steps').focus();
+ }
+ function lineControls(){
+  if(!L)return;
+  el('LineTools').hidden=false;
+  el('All').onclick=()=>{
+   if(!acceptChords(true))return;
+   const line=L.find(state.choices[selected]);
+   if(line){
+    state.choices=state.choices.map(()=>line.id);
+    state.loopLine=line.id;
+   }else state.choices[selected]=L.rows()[0].id;
+   update();
+  };
+  el('AddLine').onclick=()=>linePanel(el('LinePanel').hidden);
+  el('Steps').oninput=()=>{el('LineError').textContent='';};
+  el('KeepLine').onclick=()=>{
+   if(!acceptChords(true))return;
+   let row;
+   try{row=L.add(el('Steps').value,el('LineName').value);}
+   catch{el('LineError').textContent='This device could not save the line.';return;}
+   if(!row){el('LineError').textContent='Use up to 16 steps, spaced out. Try 1 5 8 5.';el('Steps').focus();return;}
+   state.choices[selected]=row.id;
+   el('Steps').value='';el('LineName').value='';linePanel(false);update();
+  };
+  for(const id of ['Steps','LineName'])el(id).onkeydown=e=>{if(e.key==='Enter'){e.preventDefault();el('KeepLine').click();}};
+  el('RemoveLine').onclick=()=>{
+   const row=L.find(state.choices[selected]);
+   if(row?.kind!=='mine')return;
+   try{
+    for(let i=0;i<localStorage.length;i++){
+     const name=localStorage.key(i);
+     if(name?.startsWith(namedPrefix)&&JSON.parse(localStorage.getItem(name))?.choices?.includes(row.id)){
+      el('Status').textContent='In use by '+name.slice(namedPrefix.length)+'. Change that flow first.';return;
+     }
+    }
+    if(!window.confirm('Remove “'+row.label+'” from My lines and this flow?'))return;
+    L.remove(row.id);hydrate();update();
+   }catch{el('Status').textContent='Could not remove this line.';}
+  };
+ }
  function init(section){
   host=section;restore();
   host.innerHTML=`<div class="flow-grid" id="flowSetup"><div class="wide flow-beats">
@@ -559,6 +644,13 @@ window.BassCustomFlow=(()=>{
    <div class="wide" id="flowChanges" role="group" aria-label="Choose a chord change"></div>
    <div class="wide flow-passing"><label>Passing chord <select id="flowPass"><option value="">None</option></select></label><select id="flowPassLength" aria-label="Passing chord duration" hidden></select></div></div>
    <div class="flow-picker"><label><select aria-label="Pattern for this change" id="flowPattern"></select></label><button type="button" id="flowPrev" aria-label="Previous pattern">‹</button><button type="button" id="flowNext" aria-label="Next pattern">›</button></div>
+   <div id="flowLineTools" hidden><button type="button" id="flowAll"></button><button type="button" id="flowAddLine" aria-controls="flowLinePanel" aria-expanded="false">+ My line</button><button type="button" id="flowRemoveLine" hidden>Remove</button></div>
+   <div class="flow-grid" id="flowLinePanel" hidden>
+    <label class="wide">Chord numbers · 0 rests · − holds<input maxlength="64" id="flowSteps" autocomplete="off" autocapitalize="off" placeholder="1 5 8 5"></label>
+    <label><input id="flowLineName" aria-label="Line name" maxlength="32" placeholder="Name (optional)"></label>
+    <button type="button" id="flowKeepLine">Save line</button>
+    <span class="wide" role="status" id="flowLineError"></span>
+   </div>
    <div class="flow-transport"><button type="button" id="flowChange">Play change</button><button type="button" id="flowNotation">Notes</button><button type="button" id="flowPlay">Play flow</button></div>
    <section id="flowVisual" aria-label="Timed rehearsal" hidden><div class="flow-top" id="flowViewActions"><select aria-label="Rehearsal view" id="flowView"><option value="notes">Band View</option><option value="fret">Fret View</option><option value="fret2">Fret View 2</option></select><button type="button" id="flowViewNotation">Notes</button><button type="button" id="flowPlaySave" aria-controls="flowSavePanel" aria-expanded="false">Save</button><button type="button" id="flowEdit">Edit flow</button></div>
    <div id="flowHarmony" aria-label="Chords"></div><div id="flowTimeline" aria-label="Bass notes"></div><div id="flowFret" hidden></div></section>
@@ -603,6 +695,7 @@ window.BassCustomFlow=(()=>{
   degrees.oninput=()=>{if(!acceptChords(false))degrees.setAttribute('aria-invalid','true');};
   degrees.onblur=()=>{if(acceptChords(false))degrees.value=writtenProgression();typingStart=null;};
   degrees.onkeydown=e=>{if(e.key==='Enter'&&acceptChords(true))degrees.blur();};
+  lineControls();
   el('Pattern').onchange=e=>{state.choices[selected]=e.target.value;update();};
   for(const [id,dir] of [['Prev',-1],['Next',1]])el(id).onclick=()=>{
    if(host.dataset.focus==='true'&&score){const i=score.bars[Math.min(barAt(viewBeat),score.bars.length-2)].idx;selected=hasPassing(i-1)?i-1:i;draw();}

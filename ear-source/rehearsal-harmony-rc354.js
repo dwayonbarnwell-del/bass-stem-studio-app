@@ -261,7 +261,7 @@ window.BassRehearsalHarmony=(()=>{
  }
  function chordLabel(chord){
   if(!chord)return '';
-  const label=/^[♭♯]?[1-7]$/.test(chord.number)?chord.number+' '+names[pc(chord.rootPc)]:chord.name;
+  const label=/^[♭♯]?[1-7]$/.test(chord.number)?chord.number+' '+(chord.name||chordName(chord)):chord.name;
   return label+(!safe(chord)?'?':'');
  }
  function noteKind(clip,note){
