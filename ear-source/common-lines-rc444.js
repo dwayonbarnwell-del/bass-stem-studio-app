@@ -135,8 +135,15 @@ window.BassCommonLines=(()=>{
  }
  // Keep repeated beats at their original rate over half bars and other metres.
  // Only the user's own evenly spaced steps stretch to fill the whole change.
- function spanNotes(row,chord,next,key,decorate,span){
+ function spanNotes(row,chord,next,key,decorate,span,barIndex=0){
   if(span<=1.05)return [{beat:0,length:span*.87,midi:voice(bass(chord)),role:'root',velocity:91}];
+  if(row.pick&&reliable(chord)&&window.BassStudyPicks){
+   // Keep full speed phrases on long chords. Leave a simple guide on short changes.
+   if(span<3.95)return bar({name:'pulse'},chord,next,key,false).filter(n=>n.beat<span-.04).map(n=>({...n,length:Math.min(n.length,(span-n.beat)*.96)}));
+   const atChange=decorate&&reliable(next);
+   const phrase=window.BassStudyPicks.phrase(row.pick,chord,next,key,barIndex,atChange);
+   return phrase.map(n=>({...n,beat:n.beat*span/4,length:n.length*span/4}));
+  }
   const pattern=bar(row,chord,next,key,decorate);
   if(Math.abs(span-4)<.001)return pattern;
   if(row.steps&&reliable(chord))return pattern.map(n=>({...n,beat:n.beat*span/4,length:n.length*span/4}));
@@ -165,7 +172,8 @@ window.BassCommonLines=(()=>{
     if(rest.start>t)stop=Math.min(stop,rest.start);
    }
    if(stop-t<.032)return;
-   notes.push({time:t,stop,midi:n.midi,role:n.role,velocity:n.velocity,accent:n.beat===0?1:.5,
+   notes.push({time:t,stop,midi:n.ghost?null:n.midi,role:n.role,velocity:n.velocity,articulation:n.articulation,
+    ...Number.isFinite(n.slideFrom)?{slideFrom:n.slideFrom,slideSeconds:n.slideSeconds}:{},accent:n.beat===0?1:.5,
     adapted:true,chordName:c.name,chordNumber:c.number});
   }
   // Only use fallback root windows in uncovered gaps. Never layer over chords.
@@ -179,6 +187,7 @@ window.BassCommonLines=(()=>{
     cursor=z;
    }
   }
+  let barIndex=0;
   segments.forEach((c,i)=>{
    gap(c.start);cursor=c.end;
    let next=segments[i+1];
@@ -192,7 +201,7 @@ window.BassCommonLines=(()=>{
     const span=Math.min(meter,end-at),last=at+meter>=end-.015;
     const target=last?next:c;
     const decorate=placement==='bar'||(placement!=='off'&&last&&target&&target.signature!==c.signature);
-    for(const n of spanNotes(row,c,target,key,decorate,span)){
+    for(const n of spanNotes(row,c,target,key,decorate,span,barIndex++)){
      const pos=at+n.beat;
      push(c,time(pos),time(pos+n.length),n);
     }

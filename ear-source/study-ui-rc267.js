@@ -112,7 +112,7 @@ window.BassFillTrainer=(()=>{
   highlightChord(0);
  }
 
- const remembered={fills:C?null:'0',runs:C?null:'0',basslines:'0'},rememberedClips={};
+ const remembered={fills:null,runs:null,basslines:null},rememberedClips={};
  const groupKey='bass-study-groups-v1',selectedGroups={fills:'gospel',runs:'gospel'};
  try{const saved=JSON.parse(localStorage.getItem(groupKey)||'null'),old=JSON.parse(localStorage.getItem('bass-curated-filters-v1')||'{}');for(const k of ['fills','runs'])selectedGroups[k]=(['bass-lady','bassmatics','world-method'].includes(saved?.[k])?saved[k]:(saved?.[k]==='african-praise'?'praise':G?.migrate(saved?.[k]||old[k]?.style)))||'gospel';}catch{}
  const imported=()=>kind==='basslines'&&$('fillIdea').value.startsWith('clip:');
@@ -219,6 +219,8 @@ window.BassFillTrainer=(()=>{
    if(group.children.length)select.append(group);
   }
   N.sortMenu(select);
+  const tempo=currentTempoGroup()===tempoGroup?practiceTempo:null;
+  window.BassStudyPicks?.menu(select,kind,Number($('fillFrom').value),Number($('fillTo').value),Number($('fillKey').value)||0,tempo,$('fillProgression'));
   if([...select.options].some(o=>o.value===String(wanted)))select.value=String(wanted);else if(select.options.length)select.selectedIndex=0;
   if(G&&kind!=='basslines')$('fillCount').textContent=rows.length+' '+(kind==='runs'?'runs':'fills');
  }
@@ -351,11 +353,12 @@ window.BassFillTrainer=(()=>{
  }
 
  function keyOptions(mode='major',tonic=Number($('fillKey').value)||0){
-  $('fillKey').replaceChildren(...globalThis.BassEarDSP.names.map((_,i)=>new Option(E.keyLabel(i,mode),i)));$('fillKey').value=String(tonic);
+  $('fillKey').replaceChildren(...globalThis.BassEarDSP.names.map((_,i)=>new Option(['major','minor'].includes(mode)?E.keyLabel(i,mode):globalThis.BassEarDSP.names[i]+' '+(mode==='mixolydian'?'Mixolydian':mode[0].toUpperCase()+mode.slice(1)),i)));$('fillKey').value=String(tonic);
  }
+ function currentTempoGroup(){return [kind,kind==='basslines'?$('fillCollection').value:$('fillGroup').value,drumKit,drumGroove].join('/');}
  function draw(){
   drumOptions();
-  const group=[kind,kind==='basslines'?$('fillCollection').value:$('fillGroup').value,drumKit,drumGroove].join('/');
+  const group=currentTempoGroup();
   if(group!==tempoGroup){tempoGroup=group;practiceTempo=null;}
   if(imported()){
    const [id,phraseIndex='0']=$('fillIdea').value.slice(5).split('/');
@@ -377,10 +380,18 @@ window.BassFillTrainer=(()=>{
    return;
   }
   clipControls();if($('fillIdea').value===''){showPlan(null);return;}if($('fillFrom').value===$('fillTo').value)$('fillTo').value=String(Number($('fillFrom').value)%7+1);
-  for(const o of $('fillTo').options)o.disabled=o.value===$('fillFrom').value;
-  keyOptions(settings().mode);$('fillKey').title='Practice key · Transpose notes and backing';
+  if(!G)for(const o of $('fillTo').options)o.disabled=o.value===$('fillFrom').value;
+  $('fillKey').title='Practice key · Transpose notes and backing';
   remembered[kind]=$('fillIdea').value;
   const draft=P.make(kind,settings()),choice=bandFor(draft);
+  keyOptions(draft.mode||settings().mode);
+  if(kind!=='basslines'){
+   const signs=[];
+   if(draft.bass.some(n=>n.ghost))signs.push('× mute');
+   if(draft.bass.some(n=>n.slideFrom!=null))signs.push('↗ slide');
+   const cue=signs.join(' · ')||$('fillIdea').selectedOptions[0]?.dataset.cue;
+   $('fillCount').textContent=$('fillIdea').options.length+' '+(kind==='runs'?'runs':'fills')+(cue?' · '+cue:'');
+  }
   const identity=kind+':'+remembered[kind]+':'+choice.loop.id;
   if(practiceTempo===null){
    const automatic=drumKit==='auto'&&drumGroove==='auto';
@@ -400,7 +411,7 @@ window.BassFillTrainer=(()=>{
   if(plan?.audio!==value?.audio){
    voiceReady=null;isolateVoice=usingRecordingMix&&(!voice||voiceVolume<1);
    L.selectRecording(value?.recording?.originalMix?value.audio:null);
-  }rendered=null;plan=value&&value.kind!=='uploaded'?R.plan(value):value;$('fillPlayer').hidden=!plan;$('fillEmpty').hidden=!!plan;state();soundSettings();if(!plan){stop();return;}
+  }rendered=null;plan=value&&!value.pick&&value.kind!=='uploaded'?R.plan(value):value;$('fillPlayer').hidden=!plan;$('fillEmpty').hidden=!!plan;state();soundSettings();if(!plan){stop();return;}
   const row=kind==='basslines'?(plan.kind==='uploaded'?U.items.find(c=>c.id===plan.clipId):P.lines[plan.idea]):collections()[plan.idea];$('fillHeading').textContent=plan.kind==='uploaded'?$('fillIdea').selectedOptions[0].dataset.name:$('fillIdea').selectedOptions[0].textContent;harmonyChips();
   const source=plan.recordedStudy;
   $('fillDifference').textContent=source?'Adapted':row?.difference?N.fitName(row.difference):'';$('fillDifference').title=source?source.family+' · '+source.sourceTitle+' · '+plan.from+'→'+plan.to+' · Estimated':row?.difference||'';$('fillDifference').hidden=!source&&!row?.difference;
@@ -408,14 +419,16 @@ window.BassFillTrainer=(()=>{
   plan.bass.forEach((n,i)=>{const chord=harmony[N.active(harmony,n.beat)];$('fillNotes').append(noteCard(n,i,chord?.rootPc,preview,plan.kind==='uploaded'?U.time(n.sourceTime):''));});notePages();state();if(playing)void updatePlayback();
  }
  function noteCard(n,i,rootPc,hear,detail=''){
-  const b=document.createElement('button');b.type='button';b.textContent=F.note(n.midi);b.dataset.index=i;
+  const b=document.createElement('button');b.type='button';b.textContent=n.ghost?'×':F.note(n.midi);b.dataset.index=i;
   b.title=b.textContent+(detail?' · '+detail:' · beat '+(Math.round((n.beat%4+1)*100)/100));
   if(n.review){b.classList.add('needs-review');b.title+=' · Check note';}
-  b.classList.toggle('landing',n.role==='landing'||(n.midi%12+12)%12===rootPc);
-  b.setAttribute('aria-label','Hear '+b.textContent);b.onclick=()=>void hear(n);return b;
+  b.classList.toggle('landing',!n.ghost&&(n.role==='landing'||(n.midi%12+12)%12===rootPc));
+  if(n.ghost)b.title='Muted pluck';
+  else if(n.slideFrom!=null){b.textContent='↗ '+b.textContent;b.title='Slide from '+F.note(n.slideFrom)+' to '+b.title;}
+  b.setAttribute('aria-label',n.ghost?'Hear muted pluck':'Hear '+b.textContent);b.onclick=()=>void hear(n);return b;
  }
  async function preview(n){
-  const mine=token;try{ctx??=new AudioContext();await ctx.resume();await window.BassPracticeAudio.prepare('bass',ctx,{notes:[n]});if(mine!==token)return;voices.push(window.BassPracticeAudio.tone(ctx,n.midi,ctx.currentTime,.65,'bass',0,85,.8));}catch{$('fillStatus').textContent='Sound unavailable';}
+  const mine=token;try{ctx??=new AudioContext();await ctx.resume();if(n.ghost){voices.push(window.BassPracticeAudio.muted(ctx,ctx.currentTime,.32));return;}await window.BassPracticeAudio.prepare('bass',ctx,{notes:[n]});if(mine!==token)return;voices.push(window.BassPracticeAudio.tone(ctx,n.midi,ctx.currentTime,.65,'bass',0,85,.8,n));}catch{$('fillStatus').textContent='Sound unavailable';}
  }
  async function play(){
   if(!plan)return;if(playing){pause();return;}
@@ -583,6 +596,7 @@ window.BassFillTrainer=(()=>{
  function init(panel,hooks){
   api=hooks;panel.innerHTML=`<div id="fillPatternRow" class="fill-settings"><select id="fillGroup" aria-label="Run or fill group"></select><select id="fillCollection" aria-label="Bassline genre" hidden></select><select id="fillIdea" aria-label="Run or fill pattern"></select></div>
   <p id="fillCount" role="status"></p><div id="fillSettings" class="fill-settings"><select id="fillClip" aria-label="Uploaded bassline" hidden></select><select id="fillExcerpt" aria-label="Song section" hidden></select>
+  <select id="fillProgression" aria-label="Bassline progression" hidden></select>
   <select id="fillFrom" aria-label="From degree"></select><select id="fillTo" aria-label="To degree"></select>
   <div class="fill-pitch-row"><select id="fillKey" aria-label="Practice key"></select><label id="fillTempoWrap" class="fill-tempo"><span>BPM</span><input id="fillTempo" aria-label="Practice tempo BPM" type="number" min="40" max="220" step="0.01"></label><button id="fillTempoReset" type="button" title="Use the original drum loop tempo">Reset</button></div>
   </div>
@@ -614,24 +628,25 @@ window.BassFillTrainer=(()=>{
   $('fillVoiceVolume').oninput=()=>{voiceVolume=Number($('fillVoiceVolume').value)/100;$('fillVoiceLevel').textContent=Math.round(voiceVolume*100)+'%';applyVoiceLevel();saveDrums();};
   $('fillVoice').onclick=()=>{voice=!voice;saveDrums();applyVoiceLevel();state();};
   $('fillDrums').onclick=()=>{drums=!drums;saveDrums();level('drums',drums?drumVolume:0);state();};
-  if(G){for(const [id,label] of G.groups)option('fillGroup',id,label);loadGroup();$('fillGroup').onchange=()=>{drumKit=drumGroove='auto';$('fillDrumKit').value='auto';selectedGroups[kind]=$('fillGroup').value;try{localStorage.setItem(groupKey,JSON.stringify(selectedGroups));}catch{}transitionOptions();ideaOptions();draw();};}
+  if(G){for(const [id,label] of G.groups)option('fillGroup',id,label);loadGroup();$('fillGroup').onchange=()=>{drumKit=drumGroove='auto';$('fillDrumKit').value='auto';selectedGroups[kind]=$('fillGroup').value;try{localStorage.setItem(groupKey,JSON.stringify(selectedGroups));}catch{}transitionOptions();ideaOptions(null);draw();};}
   collectionOptions();
   
   clipOptions();
-  $('fillCollection').onchange=()=>{drumKit=drumGroove='auto';$('fillDrumKit').value='auto';clipOptions();ideaOptions();draw();};$('fillClip').onchange=()=>{partOptions();draw();};
+  $('fillCollection').onchange=()=>{drumKit=drumGroove='auto';$('fillDrumKit').value='auto';clipOptions();$('fillProgression').value='';ideaOptions(null);draw();};$('fillClip').onchange=()=>{partOptions();draw();};
   $('fillExcerpt').onchange=()=>{if(imported()){const id=$('fillClip').value,part=Number($('fillExcerpt').value.slice(7));$('fillIdea').selectedOptions[0].value='clip:'+id+(part?'/'+part:'');}draw();};
   for(let i=1;i<=7;i++){option('fillFrom',i,'From: '+i);option('fillTo',i,'To: '+i);} $('fillTo').value='4';
   keyOptions();F.styles.forEach((s,i)=>option('fillIdea',i,(i+1)+'. '+s[0]));$('fillTempo').value='80';
   $('fillIdea').onchange=draw;
-  $('fillKey').onchange=()=>{if(imported())recordingKeys.set($('fillClip').value,Number($('fillKey').value));draw();};
-  for(const id of ['fillFrom','fillTo'])$(id).onchange=()=>{transitionOptions();ideaOptions();draw();};
+  $('fillProgression').onchange=()=>{ideaOptions(null);draw();};
+  $('fillKey').onchange=()=>{if(imported())recordingKeys.set($('fillClip').value,Number($('fillKey').value));else ideaOptions($('fillIdea').value);draw();};
+  for(const id of ['fillFrom','fillTo'])$(id).onchange=()=>{transitionOptions();ideaOptions(null);draw();};
   let editedIdea='';
   function applyTempo(){
    clearTimeout(tempoTimer);
    const bpm=$('fillTempo').valueAsNumber;
    if(editedIdea!==tempoIdentity||!Number.isFinite(bpm)||bpm<40||bpm>220)return;
    if(plan&&Math.abs(plan.bpm-bpm)<.005)return;
-   practiceTempo=bpm;draw();
+   practiceTempo=bpm;if(!imported())ideaOptions($('fillIdea').value);draw();
   }
   $('fillTempo').oninput=()=>{editedIdea=tempoIdentity;clearTimeout(tempoTimer);tempoTimer=setTimeout(applyTempo,350);};
   $('fillTempo').onchange=()=>{editedIdea=tempoIdentity;applyTempo();};

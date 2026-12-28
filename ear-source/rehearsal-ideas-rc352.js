@@ -20,6 +20,7 @@ window.BassRehearsalIdeas=(()=>{
  function sourceNumber(row){return N.recordingNumber(row);}
  U.items.forEach(sourceNumber);
  function describe(row){
+  if(row.pick)return {label:row.label,detail:'Practice · '+row.label,genre:row.style,source:'Practice',original:''};
   const entry=row.entry||row.originEntry,study=entry?.recordedStudy,sourceId=study?.sourceId||row.sourceId,source=U.find(sourceId);
   const sourceFamily=study?.family||row.family||'Practice',practice=/^Practice/.test(sourceFamily),genreLabel=C.styles.find(([id])=>id===row.style)?.[1]||H.profiles[row.style]?.label||'Genre unconfirmed';
   let number,variant=0,part=study?.sourcePart??row.sourcePart??0;
@@ -32,7 +33,13 @@ window.BassRehearsalIdeas=(()=>{
   const sourceLabel=practice?'Practice':sourceFamily.replace(/ recordings$/,'');
   const code=String(number||1).padStart(2,'0')+((window.BassRecordedPhrases?.[sourceId]?.length||0)>1?'.'+(part+1):'')+(variant?'.'+variant:'');
   const line=P.lines.find(r=>r.id===sourceId);
-  const label=entry?.expressive?N.short(entry.title):line?.expressive?N.short(line.name):N.sourceName(sourceLabel,code);
+  const series=window.BassPracticeSeries;
+  let practiceLabel=null;
+  if(practice&&!study&&series){
+   if(entry&&Q.get(entry.kind,entry.index)===entry)practiceLabel=series.menuLabel(entry.kind,entry.index,0,G.groupOf(entry.kind,entry.index));
+   else if(line)practiceLabel=series.menuLabel('basslines',P.lines.indexOf(line),part,H.category(line));
+  }
+  const label=practiceLabel||(entry?.expressive?N.short(entry.title):line?.expressive?N.short(line.name):N.sourceName(sourceLabel,code));
   const detail=[practice?'Practice':sourceFamily,...sourceLabel===genreLabel?[]:[genreLabel],'Adapted'].join(' · ');
   const original=source?.originalTitle||P.lines.find(r=>r.id===sourceId)?.name||entry?.title||'';
   return {label,detail,source:practice?'Practice':sourceFamily,genre:genreLabel,sourceId,original};
@@ -98,6 +105,7 @@ window.BassRehearsalIdeas=(()=>{
    }
   }
   if(!style.startsWith('source:'))for(const [idea,row]of P.lines.entries()){
+   if(row.pick)continue;
    const category=H.category(row),identified=H.identify(row),rowStyle=category==='african'||identified==='fusion'?identified:category;
    if(!D.visible('basslines',row.id)||!D.visible('basslines',row.id+'/0')||rowStyle!==style)continue;
    const shape=C.pattern(row,P,idea);if(!shape.length)continue;
@@ -111,7 +119,7 @@ window.BassRehearsalIdeas=(()=>{
   for(const kind of ['runs','fills']){
    const list=kind==='runs'?P.runs:F.styles;
    for(const [idea,row]of list.entries()){
-    const entry=Q.get(kind,idea);if(!entry||!G.visible(kind,idea))continue;
+    const entry=Q.get(kind,idea);if(!entry||entry.pick||!G.visible(kind,idea))continue;
     const source=entry.recordedStudy,clip=source?.sourceKind==='uploaded'&&U.find(source.sourceId);
     const rowStyle=(clip&&genre(clip))||entry.culturalStyle||H.profile(P.make(kind,{idea,from:1,to:4,key:0})).id,rowFamily=source?.family||'Practice studies';
     if(!matches(style,rowStyle,rowFamily))continue;

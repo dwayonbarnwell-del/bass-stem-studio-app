@@ -138,8 +138,9 @@ window.BassCustomFlow=(()=>{
     const parts=line?P.phrases(item.degrees):[null];
     parts.forEach((_,part)=>{
      if(line&&!D.visible(kind,item.id+'/'+part))return;
-     const label=S.menuLabel(kind,idea,part,group)||N.label(kind,item);
-     add(group,{kind,idea,part,id:kind+'/'+(entry?.id||item.id||idea)+'/'+part,label});
+     const pick=line?item.pick:entry?.pick;
+     const label=pick?.title||S.menuLabel(kind,idea,part,group)||N.label(kind,item);
+     add(group,{kind,idea,part,pick,id:kind+'/'+(entry?.id||item.id||idea)+'/'+part,label});
     });
    }
   }
@@ -212,7 +213,7 @@ window.BassCustomFlow=(()=>{
    el('Bpm').value=state.bpm;fresh=false;
   }
   state.choices=state.degrees.slice(1).map((_,i)=>{
-   const pool=allowed(i);return pool.find(r=>r.id===state.choices[i])?.id||pool.find(r=>r.kind==='fills')?.id||pool[0]?.id||'';
+   const pool=allowed(i);return pool.find(r=>r.id===state.choices[i])?.id||pool.find(r=>r.kind==='fills'&&!r.pick)?.id||pool.find(r=>!r.pick)?.id||pool[0]?.id||'';
   });
  }
  function options(select,list,value){
@@ -250,6 +251,7 @@ window.BassCustomFlow=(()=>{
  function patternNotes(i){
   if(state.choices[i]==='hold')return [{beat:0,length:3.7,midi:36+pc(state.key+degree(F.scales[state.mode],state.degrees[i])),velocity:92}];
   const r=rows.find(r=>r.id===state.choices[i]);if(!r)throw Error('Choose an available pattern for each change.');
+  if(r.pick)return window.BassStudyPicks.phrase(r.pick,flowChord(i),flowChord(i+1),{tonic:state.key,scale:F.scales[state.mode]},i);
   return phrase(r,state.degrees[i],state.degrees[i+1]);
  }
  function notes(i){
@@ -289,7 +291,10 @@ window.BassCustomFlow=(()=>{
   const first=single?selected:0,degrees=single?state.degrees.slice(selected,selected+(hasPassing(selected)?3:2)):state.degrees;
   const bass=[],chords=[],scale=F.scales[state.mode];
   const loopLine=!single&&state.loopLine&&state.loopLine===wholeLine()?.id?wholeLine():null;
-  const common=degrees.slice(1).every((_,i)=>L?.find(state.choices[first+i])||state.passing.includes(first+i))&&!!L;
+  const common=!!L&&degrees.slice(1).every((_,i)=>{
+   const id=state.choices[first+i];
+   return L.find(id)||state.passing.includes(first+i)||rows.some(r=>r.id===id&&r.pick);
+  });
   let beat=0;
   degrees.forEach((d,i)=>{
    const length=state.lengths[first+i],root=36+pc(state.key+degree(scale,d));
@@ -301,7 +306,7 @@ window.BassCustomFlow=(()=>{
    beat+=length;
   });
   const result={kind:'custom',timedChanges:state.lengths.some(n=>n!==4),practiceStyle:state.genre,bpm:state.bpm,beats:beat,bass,chords};
-  // An octave shift is unnecessary for common lines already voiced from B1.
+  // Keep common lines and new studies in their written register from B1.
   return common&&bass.every(n=>n.midi>=35&&n.midi<=59)?{...result,bassShift:0,bassRevoiced:false}:window.BassRegister.plan(result);
  }
  const namedPrefix='bass-ear-flow-arrangement/';
@@ -370,7 +375,7 @@ window.BassCustomFlow=(()=>{
  function barAt(beat){return Math.max(0,score.bars.findLastIndex(b=>b.beat<=beat));}
  function installScore(value){
   score=value;layoutKey='';activeKey='';
-  score.notes=score.p.bass.map(n=>({midi:n.midi,start:n.beat*score.step,end:(n.beat+n.length)*score.step,isFill:['fills','runs'].includes(score.bars[barAt(n.beat)]?.kind)}));
+  score.notes=score.p.bass.filter(n=>!n.ghost).map(n=>({midi:n.midi,start:n.beat*score.step,end:(n.beat+n.length)*score.step,isFill:['fills','runs'].includes(score.bars[barAt(n.beat)]?.kind)}));
  }
  function paint(beat){
   if(!score||el('Visual').hidden)return;
@@ -399,6 +404,7 @@ window.BassCustomFlow=(()=>{
    score.p.bass.slice(page*25,page*25+25).forEach((n,i)=>{
     const root=score.bars[barAt(n.beat)].rootPc;
     const card=window.BassFillTrainer.noteCard(n,page*25+i,root,window.BassFillTrainer.preview);
+    if(n.ghost){list.append(card);return;}
     if(!numbers){
      card.textContent=noteLabel(n.midi,true);card.title=card.title.replace(F.note(n.midi),card.textContent);
      card.setAttribute('aria-label','Hear '+card.textContent);
@@ -406,6 +412,7 @@ window.BassCustomFlow=(()=>{
      card.textContent=noteLabel(n.midi);card.title=card.textContent+' · '+card.title;
      card.setAttribute('aria-label','Hear degree '+card.textContent);
     }
+    if(Number.isFinite(n.slideFrom))card.textContent=(n.slideFrom>n.midi?'↘ ':'↗ ')+card.textContent;
     list.append(card);
    });
   }
@@ -542,7 +549,7 @@ window.BassCustomFlow=(()=>{
   const scale=F.scales[state.mode],to=state.degrees[selected+1];
   const preview=el('Notes');preview.replaceChildren();
   if(can){
-   const pitches=notes(selected).map(n=>noteLabel(n.midi));
+   const pitches=notes(selected).map(n=>n.ghost?'×':noteLabel(n.midi));
    pitches.push(noteLabel(state.key+degree(scale,to)));
    if(passing)pitches.push(noteLabel(state.key+degree(scale,state.degrees[selected+2])));
    for(const [i,name] of pitches.entries()){

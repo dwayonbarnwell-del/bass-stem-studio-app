@@ -312,7 +312,8 @@ window.BassRehearsal=(()=>{
   const shared=L?.find(picker.value);
   const previousKind=featured.find(row=>row.id===picker.value)?.kind;
   picker.dataset.style=style;
-  featured=shapes(style,context?.grid,context?.rhythm,chosen==='auto');
+  const picks=window.BassStudyPicks;
+  featured=[...shapes(style,context?.grid,context?.rhythm,chosen==='auto'),...(picks?.rehearsal(style,context)||[])];
   let number=0;
   const choices=[];
   if(window.BassRehearsalIdeas){
@@ -332,10 +333,11 @@ window.BassRehearsal=(()=>{
   picker.replaceChildren(...choices);picker.add(new Option('Roots','roots'));window.BassStudyDisplay.sortMenu(picker);
   L?.groups(picker);
   if(L)picker.dataset.lineVersion=String(L.version);
+  const best=picks?.rehearseMenu(picker,featured,context);
   if(shared)picker.value=shared.id;
-  else if(chosen!=='auto'&&(previous==='roots'||featured.some(p=>p.id===previous)))picker.value=previous;
-  else if(preferBest&&previousKind&&featured.some(row=>row.kind===previousKind))picker.value=featured.find(row=>row.kind===previousKind).id;
-  else picker.value=choices[0]?.value || featured[0]?.id || 'roots';
+  else if(previous&&((chosen!=='auto'&&previous==='roots')||featured.some(p=>p.id===previous)))picker.value=previous;
+  else if(preferBest&&previousKind&&featured.some(row=>row.kind===previousKind))picker.value=featured.filter(row=>row.kind===previousKind).sort((a,b)=>b.score-a.score)[0].id;
+  else picker.value=choices[0]?.value || best || featured[0]?.id || 'roots';
   sourceDetails();
  }
 
@@ -353,7 +355,8 @@ window.BassRehearsal=(()=>{
   const shared=L?.find($('rehearsalPattern').value);
   if(shared)return L.fit(clip,shared,$('rehearsalFill').value);
   const pattern=featured.find(p=>p.id===$('rehearsalPattern').value);
-  if(window.BassRehearsalIdeas)return window.BassRehearsalIdeas.fit(clip,pattern,$('rehearsalFill').value,'all',featured);
+  if(pattern?.pick)return L.fit(clip,pattern,$('rehearsalFill').value);
+  if(window.BassRehearsalIdeas)return window.BassRehearsalIdeas.fit(clip,pattern,$('rehearsalFill').value,'all',featured.filter(r=>!r.pick));
   return C.fit({...clip,shape:pattern?.shape,recorded:pattern?.recorded,
    fill:$('rehearsalFill').value});
  }
@@ -364,7 +367,7 @@ window.BassRehearsal=(()=>{
  function transposition(){const key=sourceKey();return key&&targetKey!==null?(E?E.shift(key.tonic,targetKey):((targetKey-key.tonic+18)%12)-6):0;}
  function plan(){
   const notes=originalPlan(),shift=transposition();if(!shift)return notes;
-  let pitched=notes.map(n=>({...n,midi:n.midi===null?null:n.midi+shift}));
+  let pitched=notes.map(n=>({...n,midi:n.midi===null?null:n.midi+shift,...Number.isFinite(n.slideFrom)?{slideFrom:n.slideFrom+shift}:{}}));
   const real=pitched.filter(n=>n.midi!==null),register=window.BassRegister;
   if(register&&real.some(n=>n.midi<register.low||n.midi>register.high)){
    const fitted=register.fit(real).notes;let i=0;pitched=pitched.map(n=>n.midi===null?n:fitted[i++]);

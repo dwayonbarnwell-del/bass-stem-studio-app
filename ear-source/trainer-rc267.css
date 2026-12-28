@@ -597,3 +597,9 @@
  #earTrainerDialog #earCustomFlow #flowLineError{color:#ffdc9b;font-size:13px}
  #earTrainerDialog #earCustomFlow #flowLineError:empty{display:none}
 }
+
+@layer bass-ear-267 {
+ #earTrainerDialog #earFillStudy #fillSettings #fillProgression {grid-column:1/-1!important;color:#dcfff3!important;border-color:#548d88!important}
+ #earTrainerDialog #earFillStudy #fillSettings #fillProgression[hidden] {display:none!important}
+ #earTrainerDialog #earFillStudy #fillPatternRow #fillIdea {padding-inline:2px 14px!important;font-size:clamp(12px,3.45vw,14px)!important}
+}

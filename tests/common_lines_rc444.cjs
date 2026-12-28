@@ -94,5 +94,5 @@ for(const meter of [2,3,4,6])for(const row of L.rows()){
 L.remove(ties.id);assert.equal(L.find(ties.id),undefined);
 assert.ok(L.find(mine.id));
 const html=fs.readFileSync(path.join(root,'index.html'),'utf8'),sw=fs.readFileSync(path.join(root,'sw.js'),'utf8');
-for(const asset of ['common-lines-rc444.js','custom-flow-rc388.js?v=rc444','rehearsal.js?v=rc444','trainer-rc267.css?v=rc444','rehearsal-harmony-rc354.js?v=rc444'])assert.ok(html.includes('./ear-source/'+asset)&&sw.includes('./ear-source/'+asset));
+for(const asset of ['common-lines-rc444.js','custom-flow-rc388.js?v=rc445','rehearsal.js?v=rc445','trainer-rc267.css?v=rc445','rehearsal-harmony-rc354.js?v=rc444'])assert.ok(html.includes('./ear-source/'+asset)&&sw.includes('./ear-source/'+asset));
 console.log('PASS '+checks+' chord and pattern combinations, four examples in E, slash bass, altered chords, user lines, held notes, rests, gaps, placement, beat grids and cache entries');
