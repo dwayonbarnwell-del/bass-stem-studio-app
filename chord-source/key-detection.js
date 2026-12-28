@@ -87,6 +87,25 @@ globalThis.BassKeyDetection=(()=>{
     const audioOnly=!usable&&frames>=12&&top.spectral>=.63&&margin>=.065;
     return {key:top,margin,strong,audioOnly,usable,candidates};
   }
+  // A short excerpt may have enough harmony for a clear cadence before
+  // there is a useful long-term pitch histogram. Require both signals.
+  function endingKey(e,decision){
+    if(e.duration>30||e.frames<6||e.events.length<3||e.weight<e.duration*.09)return null;
+    const [pre,dom,home]=e.events.slice(-3);
+    // Local guesses retain their uncertainty. Only a sustained, close
+    // sequence can resolve a tie, never a gap, an overlap or a single note.
+    if([pre,dom,home].some(c=>c.certainty<.21||c.end-c.start<.5)||
+       dom.start<pre.end-.08||home.start<dom.end-.08||
+       dom.start-pre.end>.52||home.start-dom.end>.52||e.to-home.end>1.15||
+       home.dominant||Math.abs(home.quality)!==1||dom.quality!==1||pc(dom.root-home.root)!==7)return null;
+    const degree=pc(pre.root-home.root),minorHome=home.quality===-1;
+    if(!((degree===5&&pre.quality===home.quality)||(degree===2&&pre.quality===(minorHome?2:-1))))return null;
+    const top=decision.candidates[0],k=decision.candidates.find(v=>
+      v.rootPc===home.root&&v.mode===(minorHome?'minor':'major'));
+    if(!k||k.spectral<.70||k.harmony<.81||k.home<.095||top.score-k.score>.08)return null;
+    if(k!==top&&(k!==decision.candidates[1]||k.harmony<top.harmony+.06))return null;
+    return k;
+  }
   function resolve({duration,prior,chords=[],notes=[],sections=[],parse,scoreAudioKey}){
     const result={song:prior,local:sections.map(()=>null)};
     if(!(duration>0)||!Number.isFinite(duration))return result;
@@ -116,9 +135,14 @@ globalThis.BassKeyDetection=(()=>{
       best.spectral>=.72&&best.harmony>=.82&&best.home>.1&&
       global.candidates.every(c=>c===best||best.harmony-c.harmony>=.12)&&
       (global.margin>=.025||signature(best)===signature(second)&&best.score-global.candidates[2].score>=.08);
-    if(global.strong||sharedScale||corroborated||(global.audioOnly&&(!prior||global.margin>=.11||same(best,majority?.key))))result.song=best;
-    else if(!global.usable&&majority&&majority.seconds>=duration*.6&&(!prior||majority.seconds>=45))result.song=majority.key;
-    if(!sections.length)return result;
+    // Short two-chord loops can fit several keys equally well.
+    const sparse=duration<12&&evidence.events.length>=2&&
+      new Set(evidence.events.map(c=>c.root)).size<3;
+    const ending=!prior&&!global.usable?endingKey(evidence,global):null;
+    if(ending)result.song=ending;
+    else if(global.strong||sharedScale||corroborated||(global.audioOnly&&(!prior||global.margin>=.11||same(best,majority?.key))))result.song=best;
+    else if(!global.usable&&!sparse&&majority&&majority.seconds>=duration*.6&&(!prior||majority.seconds>=45))result.song=majority.key;
+    if(!sections.length||sparse||ending&&sections.length===1)return result;
     // Evaluate non-overlapping blocks independently. A held dominant or one borrowed chord is not a modulation.
     const local=sections.map((s,i)=>{
       if(!raw[i]||same(raw[i],result.song))return null;

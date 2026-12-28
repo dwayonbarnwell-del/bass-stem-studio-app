@@ -66,7 +66,7 @@ function powerSpectrum(samples,plan){
 const inWorker=typeof WorkerGlobalScope!=='undefined'&&self instanceof WorkerGlobalScope;
 if(!globalThis.BassLiveListener){
  try{
-  if(inWorker)importScripts('./live-listener-rc446.js');
+  if(inWorker)importScripts('./live-listener-rc446.js?v=rc449');
   else if(typeof module!=='undefined'&&module.exports)require('./live-listener-rc446.js');
  }catch(_){}
 }
@@ -156,6 +156,8 @@ function keySpectrum(){
  const plan=transformPlan(4096);
  return frame=>powerSpectrum(frame,plan);
 }
+// Frequency bounds equivalent to the cent tolerances used below.
+const separateRatio=2**(.38/12),soloRatio=2**(.32/12),partialRatio=2**(.3/12);
 function extractChroma(samples,lowChroma,fullChroma,room){
  const size=samples.length,short=size===SHORT_FFT,plan=short?shortPlan:longPlan;
  const powers=powerSpectrum(samples,plan),chroma=new Float64Array(12);
@@ -197,7 +199,7 @@ function extractChroma(samples,lowChroma,fullChroma,room){
  const independentVoices=!short&&(!bass||peakRows.some(peak=>{
   if(peak.midi<48||peak.weight<.04)return false;
   const ratio=peak.frequency/bass.frequency,harmonic=Math.max(1,Math.round(ratio));
-  return Math.abs(12*Math.log2(ratio/harmonic))>.38;
+  return ratio>harmonic*separateRatio||ratio<harmonic/separateRatio;
  }));
  // A low string can produce the root, third and fifth as overtones. A
  // separate piano voice must add energy beyond that single harmonic series.
@@ -214,7 +216,7 @@ function extractChroma(samples,lowChroma,fullChroma,room){
   let total=0,unexplained=0;
   for(const row of peakRows){
    const ratio=row.frequency/fundamental.hz,h=Math.max(1,Math.round(ratio));
-   const fits=h<=24&&Math.abs(12*Math.log2(ratio/h))<.32;
+   const fits=h<=24&&ratio<h*soloRatio&&ratio>h/soloRatio;
    total+=row.weight;
    unexplained+=fits?Math.max(0,row.weight-1.8*fundamental.level/Math.sqrt(h)):row.weight;
   }
@@ -226,7 +228,7 @@ function extractChroma(samples,lowChroma,fullChroma,room){
   for(const lower of peakRows){
    if(lower.frequency>=row.frequency/1.7)break;
    const ratio=row.frequency/lower.frequency,n=Math.round(ratio);
-   if(n>=2&&n<=9&&Math.abs(12*Math.log2(ratio/n))<.3)overtone=Math.max(overtone,lower.weight/n);
+   if(n>=2&&n<=9&&ratio<n*partialRatio&&ratio>n/partialRatio)overtone=Math.max(overtone,lower.weight/n);
   }
   const pitch=(row.midi%12+12)%12,weight=Math.max(0,row.weight-overtone*.95);
   // Give chord voicings more weight than a moving bass line. Keep the full
@@ -625,18 +627,44 @@ if(inWorker){
    analyseSlice(state,data.channels,data.offset,data.from,data.to);
    if(data.to<state.duration){self.postMessage({at:data.to});return;}
    const result=await finishScan(state,()=>true,()=>{});
+   // Release all per-song evidence before signalling that the worker is free.
+   state=null;
+   for(const plan of [longPlan,shortPlan]){
+    plan.real.fill(0);plan.imag.fill(0);plan.power.fill(0);plan.levels.fill(0);
+   }
    self.postMessage({result});
-  }catch(e){self.postMessage({error:e.message||'Chord analysis interrupted'});}
+  }catch(e){state=null;self.postMessage({error:e.message||'Chord analysis interrupted'});}
  };
+}
+// Reuse at most one idle worker between scans. Each concurrent scan has
+// its own worker. Failed and interrupted runs are never reused.
+let idleWorker=null,idleExpiry=null;
+function takeWorker(){
+ if(!idleWorker)return new Worker(workUrl);
+ const worker=idleWorker;idleWorker=null;
+ clearTimeout(idleExpiry);idleExpiry=null;
+ return worker;
+}
+function releaseWorker(worker){
+ worker.onmessage=worker.onerror=worker.onmessageerror=null;
+ if(idleWorker){worker.terminate();return;}
+ idleWorker=worker;
+ const discard=()=>{
+  if(idleWorker!==worker)return;
+  clearTimeout(idleExpiry);idleExpiry=null;idleWorker=null;worker.terminate();
+ };
+ worker.onerror=discard;
+ idleExpiry=setTimeout(discard,45000);
 }
 function workerScan(buffer,channels,windows,stillCurrent,progress){
  return new Promise((resolve,reject)=>{
-  const worker=new Worker(workUrl),sr=buffer.sampleRate,duration=buffer.duration;
+  const worker=takeWorker(),sr=buffer.sampleRate,duration=buffer.duration;
   let finished=false,timer;
   function end(error,value){
    if(finished)return;
-   finished=true;clearTimeout(timer);worker.terminate();
-   if(error)reject(error);else resolve(value);
+   finished=true;clearTimeout(timer);
+   if(error){worker.terminate();reject(error);}
+   else{releaseWorker(worker);resolve(value);}
   }
   function send(from){
    if(finished)return;
@@ -651,6 +679,7 @@ function workerScan(buffer,channels,windows,stillCurrent,progress){
   }
   worker.onmessage=({data})=>{
    if(finished)return;
+   if(!stillCurrent())return end(Error(changed));
    if(data.error)return end(Error(data.error));
    if(data.result)return end(null,data.result);
    progress(Math.floor(95*data.at/duration));send(data.at);
@@ -662,11 +691,12 @@ function workerScan(buffer,channels,windows,stillCurrent,progress){
 }
 async function scan(buffer,{progress=()=>{},stillCurrent=()=>true,existing=[],rootWindows=[]}={}){
  if(!buffer||!Number.isFinite(buffer.duration)||buffer.duration<2||!Number.isFinite(buffer.sampleRate))throw Error('Open a saved song with audio first.');
+ if(!stillCurrent())throw Error(changed);
  const sr=buffer.sampleRate,duration=buffer.duration,channels=analysisChannels(buffer);
  if(!channels.length)throw Error('No playable audio was found.');
  let raw,last=0;
  const notify=n=>{if(n>last){progress(n);last=n;}};
- if(workUrl&&typeof Worker==='function'&&duration>=8){
+ if(workUrl&&typeof Worker==='function'&&(duration>=8||idleWorker)){
   try{raw=await workerScan(buffer,channels,rootWindows,stillCurrent,notify);}
   catch(error){if(error.message===changed||!stillCurrent())throw Error(changed);}
  }

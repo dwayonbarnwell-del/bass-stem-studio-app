@@ -12822,7 +12822,7 @@ window.BassResponsiveLive = (()=>{
  return Object.freeze({rank,levels,spectrum,model,createFollower});
 })();
 </script>
-<script src="./chord-source/live-listener-rc446.js"></script>
+<script src="./chord-source/live-listener-rc446.js?v=rc449"></script>
 <script src="./chord-source/live-panel-rc446.js?v=rc448"></script>
 <style>html body #appRoot#appRoot#appRoot#appRoot #liveVoiceMode{width:100%!important;min-height:44px!important;margin:6px 0 10px!important;padding:6px!important;background:#163044!important;color:#fff!important;font:inherit!important;border:1px solid #6c9aa9!important;border-radius:8px!important} #liveNotes,#liveKey,#liveAIState{overflow-wrap:anywhere}</style><style>/* Scoped dialog rules override historic global heading and control rules. */
 html body #appRoot#appRoot#appRoot#appRoot#appRoot #liveAudioDialog{padding:20px!important;scroll-padding:20px!important;}
@@ -15959,8 +15959,8 @@ window.BassBatch = (() => {
 </dialog>
 
 <dialog id="pianoEditor" aria-labelledby="pianoEditTitle"><h2 id="pianoEditTitle">Correct melody note</h2><label>Note<select id="pianoPitch"></select></label><label>Start (seconds)<input id="pianoStart" type="number" min="0" step="0.01"></label><label>End (seconds)<input id="pianoEnd" type="number" min="0" step="0.01"></label><p id="pianoEditError" role="alert"></p><div class="piano-edit-actions"><button id="pianoSaveNote" type="button">Save note</button> <button id="pianoDelete" type="button">Delete note</button> <button id="pianoUndo" type="button" disabled>Undo last change</button> <button id="pianoCloseNote" type="button">Close</button></div></dialog>
-<script src="./chord-source/key-detection.js?v=rc447"></script>
-<script src="./chord-source/recovery.js?v=rc448"></script>
+<script src="./chord-source/key-detection.js?v=rc449"></script>
+<script src="./chord-source/recovery.js?v=rc449"></script>
 <script src="./ear-source/bass-register-rc292.js?v=rc365"></script>
 <script src="./ear-source/fingered-bass-rc346.js?v=rc366"></script>
 <script src="./ear-source/practice-audio-rc292.js?v=rc369"></script>
@@ -16023,7 +16023,7 @@ window.BassBatch = (() => {
 <script>
 (() => {
   'use strict';
-  const APP_VERSION='RC448';
+  const APP_VERSION='RC449';
   // Compatibility for previously saved loop projects; loop sharing has been removed.
   function validLegacySharedLoop(project){
     const r=project?.sharedLoop;

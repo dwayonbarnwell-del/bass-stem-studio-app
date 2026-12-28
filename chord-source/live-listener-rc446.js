@@ -40,14 +40,19 @@ globalThis.BassLiveListener=(()=>{
  }
  // First reliable minimum of the cumulative mean normalised difference.
  // Use the most recent samples, rather than the longer chord window.
- function pitch(x,rate,mode){
+ function pitch(x,rate,mode,scratch={}){
   const low=mode==='bass',single=mode==='solo',keys=mode==='keys';
   const floor=low?28:single?66:keys?52:36,ceiling=low?268:single?1000:keys?1580:1120;
-  const stride=Math.max(1,Math.floor(rate/(keys?7300:5400))),sr=rate/stride;
+  // High pitches need finer lag spacing. Thin out the comparisons rather
+  // than rounding the period to a handful of samples per cycle.
+  const stride=Math.max(1,Math.floor(rate/(keys||single?20000:5400))),sr=rate/stride;
+  const hop=keys||single?Math.max(1,Math.floor(sr/4700)):1;
   const high=Math.ceil(sr/floor),min=Math.max(2,Math.floor(sr/ceiling));
-  const size=Math.min(Math.floor(x.length/stride)-high,Math.ceil(sr*(low?.079:single?.041:.053)));
+  const size=Math.min(Math.floor(x.length/stride)-high,Math.ceil(sr*(low?.041:single?.034:keys?.030:.053)));
   if(size<high)return null;
-  const y=new Float32Array(size+high),d=new Float64Array(high+1);
+  if(scratch.y?.length!==size+high)scratch.y=new Float32Array(size+high);
+  if(scratch.d?.length!==high+1)scratch.d=new Float64Array(high+1);
+  const {y,d}=scratch;
   let at=x.length-y.length*stride,mean=0;
   for(let i=0;i<y.length;i++){
    let v=0;for(let j=0;j<stride;j++)v+=x[at++];
@@ -58,12 +63,12 @@ globalThis.BassLiveListener=(()=>{
   if(!(power/y.length>1.4e-8))return null;
   d[0]=1;let run=0,tau=0,least=1;
   for(let lag=1;lag<=high;lag++){
-   let s=0;for(let i=0;i<size;i++){const a=y[i+high]-y[i+high-lag];s+=a*a;}
+   let s=0;for(let i=0;i<size;i+=hop){const a=y[i+high]-y[i+high-lag];s+=a*a;}
    run+=s;d[lag]=run>1e-12?s*lag/run:1;
    const t=lag-1;
    if(t>=min&&d[t]<d[t-1]&&d[t]<=d[lag]&&d[t]<least){
     tau=t;least=d[t];
-    if(least<(low?.19:.16))break;
+    if(least<(low?.13:.16))break;
    }
   }
   if(!tau||least>(single?.36:low?.32:.265))return null;
@@ -76,7 +81,7 @@ globalThis.BassLiveListener=(()=>{
  // Background-relative, interpolated spectral peaks. The low octave is kept
  // separate so an inversion, a passing bass or a loud kick cannot set the key.
  const onLine=(hz,f)=>hz>=f-1&&hz<=6*f+1&&Math.abs(hz-f*Math.round(hz/f))<.92;
- function spectrum(db,rate,nfft,tune=0,hum=0){
+ function spectrum(db,rate,nfft,tune=0,hum=0,adaptive=false){
   const step=rate/nfft,lo=Math.max(2,Math.floor(28/step)),hi=Math.min(db.length-2,Math.ceil(2250/step));
   const peaks=[];
   let top=-Infinity;
@@ -94,7 +99,7 @@ globalThis.BassLiveListener=(()=>{
    if(prominence<6)continue;
    const raw=Math.pow(10,(b-top)/36)*clamp((prominence-4)/14,.1,1);
    if(raw<.049)continue;
-   peaks.push({hz,m,raw,db:b,prominence});
+   peaks.push({hz,m,raw,db:b,prominence,partial:0});
   }
   if(peaks.length>48){peaks.sort((a,b)=>b.raw-a.raw);peaks.length=48;peaks.sort((a,b)=>a.hz-b.hz);}
   // Only reject mains hum after a sustained family of precisely spaced
@@ -112,20 +117,27 @@ globalThis.BassLiveListener=(()=>{
    if(p.m>=38&&p.m<85){co+=Math.cos(2*Math.PI*p.m)*v;si+=Math.sin(2*Math.PI*p.m)*v;w+=v;}
   }
   const concentration=Math.hypot(co,si)/(w||1),offset=Math.atan2(si,co)/(2*Math.PI);
+  // Respond to a clean, coherent change in tuning before rounding the
+  // individual pitches. Keep the slower estimate for uncertain mixtures.
+  if(adaptive&&concentration>.66&&Math.abs(offset)<.43&&peaks.length>=3&&
+     (Math.abs(offset-tune)>.38||Math.abs(offset)>.285))tune=offset;
   let mono=0;
   for(let i=0;i<peaks.length;i++){
    const p=peaks[i];
-   let partial=0,harm=0,matched=p.raw*p.raw,second=0;
-   for(let j=0;j<peaks.length;j++){
-    if(i===j)continue;
-    const q=peaks[j],ratio=i<j?q.hz/p.hz:p.hz/q.hz,h=Math.round(ratio);
-    if(h<2||h>12||Math.abs(ratio/h-1)>(p.m<35?.017:.012))continue;
-    if(j<i){partial=Math.max(partial,q.raw*(h===2?.68:h===3?.50:h<=5?.44:.38));}
-    else{
-     matched+=q.raw*q.raw;
-     if(h<=6)harm+=q.raw/Math.sqrt(h);
-     if(h===2)second=q.raw;
-    }
+   // Each ordered pair gives both the lower tone's harmonic support
+   // and the upper tone's partial. Preserve the separate tolerances.
+   const partial=p.partial;
+   let harm=0,matched=p.raw*p.raw,second=0;
+   for(let j=i+1;j<peaks.length;j++){
+    const q=peaks[j],ratio=q.hz/p.hz,h=Math.round(ratio);
+    if(h<2)continue;
+    if(h>12)break;
+    const deviation=Math.abs(ratio/h-1);
+    if(deviation<=(q.m<35?.017:.012))q.partial=Math.max(q.partial,p.raw*(h===2?.68:h===3?.50:h<=5?.44:.38));
+    if(deviation>(p.m<35?.017:.012))continue;
+    matched+=q.raw*q.raw;
+    if(h<=6)harm+=q.raw/Math.sqrt(h);
+    if(h===2)second=q.raw;
    }
    if(p.raw>.145)mono=Math.max(mono,matched/(power||1));
    const exact=p.m-tune,midi=Math.round(exact),pc=wrap(midi),dist=Math.abs(exact-midi);
@@ -322,7 +334,7 @@ globalThis.BassLiveListener=(()=>{
   return {update,clear};
  }
  function create(mode='auto'){
-  const mono=mode==='solo'||mode==='bass';
+  const mono=mode==='solo'||mode==='bass',pitchScratch={};
   const chordTracker=tracker(),noteTracker=tracker(),lowTracker=tracker(),inversion=tracker();
   let hint=null,lastTime=-Infinity,lastSound=-Infinity,lastTone=-Infinity,startSilent=-Infinity,lastScan=-Infinity;
   let pitchAt=-Infinity,priorNote=null,priorExact=null,home=null,homeAlt=null,sure=false,nextHome='',since=0,homeSeen=0;
@@ -397,7 +409,7 @@ globalThis.BassLiveListener=(()=>{
     return {...q,quiet:true,note:null,bass:null,chord:null,key:home,alternative:homeAlt,certain:sure};
    }
    lastSound=t;
-   const spec=spectrum(db,rate,nfft,tuning,hum);
+   const spec=spectrum(db,rate,nfft,tuning,hum,true);
    if(spec.mains&&(!mainsTime||spec.mains===line)){
     line=spec.mains;mainsTime=Math.min(2,mainsTime+dt);
    }else mainsTime=Math.max(0,mainsTime-dt*.42);
@@ -405,7 +417,7 @@ globalThis.BassLiveListener=(()=>{
     hum=line;tuneX=tuneY=tuning=0;chordTracker.clear();lowTracker.clear();
     noteTracker.clear();lastChord=null;rows=[];hint=null;
    }else if(!mainsTime)hum=0;
-   let pure=pitch(wave,rate,mode);
+   let pure=pitch(wave,rate,mode,pitchScratch);
    if(hum&&pure&&onLine(pure.hz,hum))pure=null;
    const ai=hint&&t-hint.end<.81?hint:null;
    const {tones,base,mono:single,chroma}=spec;
@@ -452,14 +464,17 @@ globalThis.BassLiveListener=(()=>{
    // the bass. Use the measured low peak when several notes are present.
    const mixed=prominent.length>=2&&single<.92&&pure&&prominent.some(n=>
     n.strength>.27&&Math.abs(n.hz/pure.hz-Math.round(n.hz/pure.hz))>.09);
-   if(pure&&(mode==='bass'?(!low||!!match(pure.midi)&&!mixed||single>.94):
+   // A clean new bass attack may already be periodic while the longer
+   // spectrum still contains the previous note. Reject phantom lower octaves.
+   const attack=mode==='bass'&&pure?.confidence>.935&&(!layered||!low||pure.midi>=low.midi||!!match(pure.midi));
+   if(pure&&(mode==='bass'?(attack||!low||!!match(pure.midi)&&!mixed||single>.94):
       pure.midi<=45&&single>.79&&match(pure.midi)&&!mixed))low=pure;
    if(mode==='solo'||mode==='keys'&&pure&&single>.88&&!mixed)low=null;
    if(mode!=='bass'&&low&&(!tuned&&low!==pure&&!(ai?.bass?.confidence>.38&&low.harm>.16)||oneNote&&pure&&Math.abs(pure.midi-low.midi)>1))low=null;
    const bass=lowTracker.update(low&&{id:low.midi,p:low},t,mode==='bass'?.042:.092,.185);
    let lead=null;
    if(mode==='bass')lead=bass.value?.p;
-   else if(mode==='solo')lead=pure;
+   else if(mode==='solo'||mode==='keys'&&pure&&pure.confidence>.95&&(!layered||!low||pure.midi>=48))lead=pure;
    else if(pure&&(!layered||single>.932)&&(pure.midi>=46||mode==='keys'&&(single>.91||!!match(pure.midi)))&&(!mixed||pure.confidence>.965&&match(pure.midi))&&
      (single>.68||pure.confidence>.862))lead=pure;
    else{
@@ -485,7 +500,7 @@ globalThis.BassLiveListener=(()=>{
    const steady=voiced&&t-pitchAt>=(mono?.094:.157)&&streak>=3&&Math.abs(lead.midi-lead.exact)<.40;
    const v=zero(),peak=Math.max(...chroma);
    let harmonic=null;
-   const supported=ai?.chord&&ai.chord.pcs.filter(j=>chroma[j]>.13).length===3;
+   const supported=ai?.chord&&ai.chord.pcs.every(j=>chroma[j]>.13);
    const corroborated=supported&&harmonyCoherence>.24&&focus>.32;
    if(!mono&&peak>.095&&!oneNote&&(tonal||corroborated)){
     for(let j=0;j<12;j++){
@@ -515,13 +530,22 @@ globalThis.BassLiveListener=(()=>{
     if(evidence&&harmonyCoherence>.2&&focus>.32&&count>=5){
      const active=evidence.pcs.filter(i=>chroma[i]/peak>.112).length;
      const centres=evidence.pcs.filter(i=>tones.some(n=>wrap(n.midi)===i&&n.strength>.14&&n.dist<.35)).length;
-     if(active>=2&&centres>=2&&(ai?.chord||centres>=3)&&(active===3||focus>.46&&bass.value&&evidence.pcs.includes(wrap(bass.value.id))))
+     if(active>=2&&centres>=2&&(ai?.chord||centres>=3)&&(active===evidence.pcs.length||focus>.46&&bass.value&&evidence.pcs.includes(wrap(bass.value.id))))
       harmonic={...evidence,confidence:.705};
     }
    }
+   const changeQuality=harmonic&&harmonic.root===lastChord?.root&&harmonic.quality!==lastChord.quality;
+   let settle=.28;
+   const anchored=harmonic&&base&&!harmonic.quality.startsWith('sus')&&harmonic.root===base.midi%12&&base.confidence>.45&&
+     harmonic.confidence>.8&&spec.concentration>.62&&harmonic.pcs.every(j=>chroma[j]>.13*peak);
+   if(changeQuality)settle=anchored&&harmonic.confidence>.85?.19:.29;
+   else if(harmonic&&(layered||anchored)){
+    if(layered&&!harmonic.quality.startsWith('sus')&&harmonic.confidence>.89&&focus>.72&&spec.concentration>.74)settle=.095;
+    else if(harmonic.confidence>.82&&focus>.68)settle=.14;
+    else if(harmonic.confidence>.68&&focus>.5)settle=.19;
+   }
    const current=chordTracker.update(harmonic&&{...harmonic,id:harmonic.root+':'+harmonic.quality},
-    t,harmonic&&harmonic.root===lastChord?.root&&harmonic.quality!==lastChord.quality?.29:
-     harmonic?.confidence>.82&&focus>.68?.14:harmonic?.confidence>.68&&focus>.5?.19:.28,oneNote?.48:1.16);
+     t,settle,oneNote?.48:1.16);
    lastChord=current.value;
    const b=bass.value?.id,bc=b==null?null:wrap(b);
    const inv=inversion.update(lastChord&&bc!=null&&bc!==lastChord.root&&lastChord.pcs.includes(bc)?{id:lastChord.id+'/'+bc,pc:bc}:null,t,.37,.14).value;
