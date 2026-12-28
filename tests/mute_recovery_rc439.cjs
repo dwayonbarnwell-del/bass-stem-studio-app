@@ -8,7 +8,7 @@ function section(source,start,end){
  assert.ok(i>=0&&j>i,start);return source.slice(i,j);
 }
 for(const src of ['fretflow-source/practice-stems.js','fretflow-source/backing.js','fretflow-source/controls.js','ear-source/ear-audio-rc361.js']){
- const url='./'+src+'?v='+(/controls/.test(src)?'rc442':/backing/.test(src)?'rc443':'rc439');
+ const url='./'+src+'?v='+(/controls/.test(src)?'rc447':/backing/.test(src)?'rc443':'rc439');
  assert.ok(html.includes(url)&&sw.includes(url),src);
  new vm.Script(read(src));
 }
@@ -112,15 +112,18 @@ function displayChecks(){
  api.init({openSections:()=>opened++,get:()=>({loaded:true,view:'notes',strings:5,missingSections})});
  const show=(text,pending,expected)=>{api.setSaveStatus(text,pending);assert.equal(elements.span.textContent,expected);};
  const saved='Saved a very long filename.bassstudio to folder Example.',issue='Mute tracks unavailable. Tap Vocals to retry.';
+ api.setCue('Now G (1)');assert.equal(elements.span.textContent,'Now G (1)');
  state.message=issue;
  show(saved,['mute tracks'],issue);assert.equal(elements.button.disabled,false);
  show('Song not saved. Check storage.',[],'Song not saved. Check storage.');
  state.message='';show(saved,['melody','mute tracks'],'Pending: melody, mute tracks.');
- show('Saving very long filename · 96%',[],'Saving 96%');show(saved,[],'');
+ api.setCue('');show('Saving very long filename · 96%',[],'Saving 96%');show(saved,[],'');
  state.message='Mute controls ready.';show(saved,['melody'],'Pending: melody.');
  api.setSaveStatus(saved,['sections'],'Sections have not been detected.');assert.equal(elements.span.textContent,'Sections have not been detected.');
  assert.equal(elements['#ffSections'].hidden,false);elements['#ffSections'].onclick();assert.equal(opened,1);
- missingSections=true;state.message='';show('',[],'Open Sections to check the verse and chorus timings.');assert.equal(elements['#ffSections'].hidden,false);missingSections=false;
+ api.setCue('Now G (1)',true);assert.equal(elements.span.textContent,'Now G (1)');
+ api.setCue('Now G (1)',false);assert.equal(elements.span.textContent,'Sections have not been detected.');
+ api.setCue('');missingSections=true;state.message='';show('',[],'Open Sections to check the verse and chorus timings.');assert.equal(elements['#ffSections'].hidden,false);missingSections=false;
  state.busy=true;state.message='Preparing mute controls 26%';show(saved,[],state.message);
  assert.equal(elements['#ffSections'].hidden,true);state.busy=false;state.message='';show('',[],'');assert.equal(elements.div.hidden,true);
  console.log('PASS status display, retry, write failure priority, pending details, progress, reset');

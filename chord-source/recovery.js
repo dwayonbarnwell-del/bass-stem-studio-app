@@ -13,7 +13,7 @@ function transformPlan(size){
   bitReversed[i]=reversed;
   windowValues[i]=.5-.5*Math.cos(2*Math.PI*i/(size-1));
  }
- return {bitReversed,windowValues};
+ return {bitReversed,windowValues,real:new Float64Array(size),imag:new Float64Array(size)};
 }
 const longPlan=transformPlan(FFT_SIZE),shortPlan=transformPlan(SHORT_FFT);
 function fft(real,imag,bitReversed){
@@ -36,11 +36,11 @@ function fft(real,imag,bitReversed){
 }
 function extractChroma(samples,lowChroma,fullChroma){
  const size=samples.length,short=size===SHORT_FFT;
- const {bitReversed,windowValues}=short?shortPlan:longPlan;
- const real=new Float64Array(size),imag=new Float64Array(size),chroma=new Float64Array(12);
+ const {bitReversed,windowValues,real,imag}=short?shortPlan:longPlan;
+ imag.fill(0);const chroma=new Float64Array(12);
  for(let i=0;i<size;i++)real[i]=samples[i]*windowValues[i];
  fft(real,imag,bitReversed);
- const peakRows=[];let strongest=0;
+ const peakRows=[];let strongest=0,x=0,y=0,totalWeight=0,hum=0;
  const minBin=Math.ceil((short?42:60)*size/SAMPLE_RATE),maxBin=Math.floor((short?1530:1250)*size/SAMPLE_RATE);
  for(let bin=minBin;bin<=maxBin;bin++){
   const magnitude=real[bin]*real[bin]+imag[bin]*imag[bin];
@@ -60,9 +60,15 @@ function extractChroma(samples,lowChroma,fullChroma){
   const centre=Math.log(power),denominator=left-2*centre+right;
   const offset=denominator?Math.max(-.5,Math.min(.5,(left-right)/(2*denominator))):0;
   const frequency=(bin+offset)*SAMPLE_RATE/size,midiFloat=69+12*Math.log2(frequency/440),midi=Math.round(midiFloat);
+  if(!short&&midi>=38){
+   const weight=(power/strongest)**.625;
+   totalWeight+=weight;x+=weight*Math.cos(2*Math.PI*midiFloat);y+=weight*Math.sin(2*Math.PI*midiFloat);
+   if(frequency<361&&[50,60].some(f=>Math.abs(frequency-f*Math.round(frequency/f))<.94))hum+=weight;
+  }
   if(Math.abs(midiFloat-midi)>.34||midi<(short?28:36)||midi>90)continue;
   peakRows.push({frequency,midi,weight:Math.sqrt(short?power:power/strongest)});
  }
+ if(totalWeight){chroma.x=x/totalWeight;chroma.y=y/totalWeight;chroma.hum=hum/totalWeight;}
  // A single bass note and its overtones can outline a major chord. Apply
  // the bass reduction only when a separate pitch is present in the frame.
  const bass=short?null:peakRows.find(peak=>peak.midi<55&&peak.weight>.22);
@@ -74,7 +80,7 @@ function extractChroma(samples,lowChroma,fullChroma){
  // A low string can produce the root, third and fifth as overtones. A
  // separate piano voice must add energy beyond that single harmonic series.
  let fundamental=null;
- for(let k=Math.ceil(27*size/SAMPLE_RATE);short&&k<=Math.floor(170*size/SAMPLE_RATE);k++){
+ for(let k=Math.ceil(27*size/SAMPLE_RATE);short&&k<=Math.floor(1530*size/SAMPLE_RATE);k++){
   const power=real[k]*real[k]+imag[k]*imag[k];
   if(power<strongest*.08||power<=real[k-1]**2+imag[k-1]**2||power<real[k+1]**2+imag[k+1]**2)continue;
   const l=Math.log(real[k-1]**2+imag[k-1]**2+1e-12),c=Math.log(power),r=Math.log(real[k+1]**2+imag[k+1]**2+1e-12);
@@ -82,7 +88,7 @@ function extractChroma(samples,lowChroma,fullChroma){
   fundamental={hz:(k+offset)*SAMPLE_RATE/size,level:Math.sqrt(short?power:power/strongest)};
   break;
  }
- if(fundamental&&peakRows.length>=2){
+ if(fundamental&&peakRows.length>=1){
   let total=0,unexplained=0;
   for(const row of peakRows){
    const ratio=row.frequency/fundamental.hz,h=Math.max(1,Math.round(ratio));
@@ -90,7 +96,7 @@ function extractChroma(samples,lowChroma,fullChroma){
    total+=row.weight;
    unexplained+=fits?Math.max(0,row.weight-1.8*fundamental.level/Math.sqrt(h)):row.weight;
   }
-  chroma.singleBass=unexplained<.035*total;
+  chroma.singlePitch=unexplained<.081*total;
  }
  for(const row of peakRows){
   if(short&&(row.midi<48||row.midi>85))continue;
@@ -266,19 +272,18 @@ function mergeHarmonicAttacks(ranges,attacks){
  }
  return result;
 }
-async function harmonicAttacks(readFrame,duration,stillCurrent,progress,soloFrames){
- const frames=Math.floor(duration/SHORT_STEP),frame=new Float32Array(SHORT_FFT);
+async function harmonicAttacks(short,duration,stillCurrent,progress,soloFrames){
+ const frames=Math.floor(duration/SHORT_STEP);
  const history=[new Float64Array(12),new Float64Array(12)],attacks=[];
  let candidate=null,start=0,freshAttack=false,uncertainFrames=0;
  for(let i=0;i<=frames;i++){
-  if(i%64===0){
-   progress(65+Math.floor(34*i/frames));
+  if(!inWorker&&i%512===0){
+   progress(92+Math.floor(7*i/frames));
    await new Promise(resolve=>setTimeout(resolve,0));
    if(!stillCurrent())throw Error('Song changed. No chords were added.');
   }
-  readFrame(frame,(i+.5)*SHORT_STEP);
-  const energy=extractChroma(frame);
-  if(i<frames)soloFrames[i]=energy.singleBass?1:0;
+  const energy=short[i];
+  if(i<frames)soloFrames[i]=energy.singlePitch?1:0;
   let chord=i===frames?null:shortTriad(energy);
   // A ringing chord may briefly lose its cleanest pitch as another instrument enters.
   if(!chord&&i<frames&&candidate&&uncertainFrames<2){
@@ -305,22 +310,15 @@ async function harmonicAttacks(readFrame,duration,stillCurrent,progress,soloFram
  }
  return attacks;
 }
-async function recoverShortChanges(ranges,readFrame,duration,stillCurrent){
- const result=[],frame=new Float32Array(SHORT_FFT);
+async function recoverShortChanges(ranges,short,duration,stillCurrent){
+ const result=[];
  let boundaries=0;
  for(let i=0;i<ranges.length;i++){
   const left=ranges[i],right=ranges[i+1];result.push(left);
   if(!right||right.start-left.end>1||(left.rootPc===right.rootPc&&left.quality===right.quality))continue;
-  if(++boundaries%4===0)await new Promise(resolve=>setTimeout(resolve,0));
+  if(!inWorker&&++boundaries%96===0)await new Promise(resolve=>setTimeout(resolve,0));
   if(!stillCurrent())throw Error('Song changed. No chords were added.');
-  const cache=new Map();
-  function frameAt(index){
-   if(!cache.has(index)){
-    readFrame(frame,(index+.5)*SHORT_STEP);
-    cache.set(index,extractChroma(frame));
-   }
-   return cache.get(index);
-  }
+  const frameAt=index=>short[index];
   const passing=passingAtBoundary(left,right,frameAt,duration);
   if(passing){
    left.end=Math.min(left.end,passing.start);right.start=Math.max(right.start,passing.end);
@@ -338,6 +336,8 @@ function addOnlyMissing(candidateRanges,savedChords,duration){
  for(const candidate of candidateRanges){
   let pieces=[{start:candidate.start,end:Math.min(duration,candidate.end)}];
   for(const prior of occupied){
+   if(Number(prior.start)>=candidate.end)break;
+   if(Number(prior.end)<=candidate.start)continue;
    const next=[];
    for(const part of pieces){
     if(Number(prior.end)<=part.start||Number(prior.start)>=part.end){next.push(part);continue;}
@@ -375,37 +375,62 @@ function guideRoots(evidence,low,windows){
  return guesses.filter((g,i)=>g&&(g.confidence>=.34&&g.margin>=.1||
   guesses[i-1]?.rootPc===g.rootPc||guesses[i+1]?.rootPc===g.rootPc));
 }
-async function scan(buffer,{progress=()=>{},stillCurrent=()=>true,existing=[],rootWindows=[]}={}){
- if(!buffer||!Number.isFinite(buffer.duration)||buffer.duration<2||!Number.isFinite(buffer.sampleRate))throw Error('Open a saved song with audio first.');
- const sr=buffer.sampleRate,length=buffer.length,channels=[];
- for(let i=0;i<Math.min(2,buffer.numberOfChannels);i++)channels.push(buffer.getChannelData(i));
- if(!channels.length)throw Error('No playable audio was found.');
- const frame=new Float32Array(FFT_SIZE),evidence=[],full=[],low=[];
- const count=Math.ceil(buffer.duration/STEP),ratio=sr/SAMPLE_RATE;
- function readFrame(frame,centre){
-  const offset=centre*sr-frame.length*ratio/2;
-  for(let n=0;n<frame.length;n++){
-   const pos=offset+n*ratio,index=Math.floor(pos),fraction=pos-index;
-   if(index<0||index+1>=length){frame[n]=0;continue;}
+// A single worker handles one song, receiving only small overlapping slices.
+// Keep pitch evidence, never a second full copy of the recording.
+const workUrl=typeof document!=='undefined'&&document.currentScript?.src;
+const inWorker=typeof WorkerGlobalScope!=='undefined'&&self instanceof WorkerGlobalScope;
+const batchSeconds=6;
+const changed='Song changed. No chords were added.';
+function analyseSlice(state,channels,offset,from,to){
+ const {sr,duration,evidence,short,full,low,withRoots}=state;
+ const ratio=sr/SAMPLE_RATE,frame=new Float32Array(FFT_SIZE),brief=new Float32Array(SHORT_FFT);
+ function read(target,centre){
+  const start=centre*sr-target.length*ratio/2;
+  for(let n=0;n<target.length;n++){
+   const pos=start+n*ratio,absolute=Math.floor(pos),index=absolute-offset,fraction=pos-absolute;
+   if(index<0||index+1>=channels[0].length){target[n]=0;continue;}
    let value=0;
-   for(const channel of channels)value+=channel[index]*(1-fraction)+channel[index+1]*fraction;
-   frame[n]=value/channels.length;
+   for(let c=0;c<channels.length;c++)value+=channels[c][index]*(1-fraction)+channels[c][index+1]*fraction;
+   target[n]=value/channels.length;
   }
  }
- for(let sample=0;sample<count;sample++){
-  if(!stillCurrent())throw Error('Song changed. No chords were added.');
-  readFrame(frame,(sample+.5)*STEP);
-  const bassChroma=rootWindows.length?new Float64Array(12):undefined;
-  const fullChroma=rootWindows.length?new Float64Array(12):undefined;
-  evidence.push(extractChroma(frame,bassChroma,fullChroma));
-  if(bassChroma){low.push(bassChroma);full.push(fullChroma);}
-  if(sample%24===0){progress(Math.floor(sample/count*65));await new Promise(resolve=>setTimeout(resolve,0));}
+ // Sample on the global time grid, even across chunk boundaries.
+ const end=Math.min(Math.ceil(duration/STEP),Math.ceil(to/STEP));
+ for(let i=evidence.length;i<end;i++){
+  read(frame,(i+.5)*STEP);
+  const b=withRoots?new Float64Array(12):undefined,f=withRoots?new Float64Array(12):undefined;
+  evidence.push(extractChroma(frame,b,f));
+  if(b){low.push(b);full.push(f);}
  }
- if(!stillCurrent())throw Error('Song changed. No chords were added.');
-
+ const endShort=to>=duration?Math.floor(duration/SHORT_STEP)+1:Math.ceil(to/SHORT_STEP);
+ for(let i=short.length;i<endShort;i++){
+  read(brief,(i+.5)*SHORT_STEP);
+  short.push(extractChroma(brief));
+ }
+}
+function createScan(sr,duration,withRoots){
+ return {sr,duration,withRoots,short:[],evidence:[],low:[],full:[]};
+}
+// Continuous speech and mechanical hum can accidentally outline a triad.
+// Check for a common tuning in the surrounding passage before filling a gap.
+function tonalWindow(evidence,at,span){
+ let x=0,y=0,n=0,hum=0;
+ for(let j=Math.max(0,at-span);j<=Math.min(evidence.length-1,at+span);j++){
+  const e=evidence[j];if(!Number.isFinite(e.x))continue;
+  n++;x+=e.x;y+=e.y;hum+=e.hum||0;
+ }
+ return {focus:Math.hypot(x,y)/Math.max(n,1),hum:hum/Math.max(n,1),n};
+}
+function supported(piece,evidence){
+ const at=Math.floor(.5*(piece.start+piece.end)/STEP);
+ const wide=tonalWindow(evidence,at,32),near=tonalWindow(evidence,at,7);
+ return near.n>=2&&wide.hum<.4&&(wide.focus>=.105&&near.focus>=.09||near.focus>=.32);
+}
+async function finishScan(state,stillCurrent,progress){
+ const {duration,evidence,short,low,full}=state;
+ if(!stillCurrent())throw Error(changed);
  const votes=classify(evidence);
  if(evidence.some(frame=>frame.bassPresent)){
-  // Two low-register frames within two seconds support switching to the bass-aware reading.
   const line=bassAccompaniedVotes(evidence);
   for(let i=0;i<votes.length;i++){
    let count=0;
@@ -413,25 +438,97 @@ async function scan(buffer,{progress=()=>{},stillCurrent=()=>true,existing=[],ro
    if(count>=2&&line[i])votes[i]=line[i];
   }
  }
- const ranges=await recoverShortChanges(intervalsFromVotes(votes),readFrame,buffer.duration,stillCurrent);
- const soloFrames=new Uint8Array(Math.floor(buffer.duration/SHORT_STEP));
- const attacks=await harmonicAttacks(readFrame,buffer.duration,stillCurrent,progress,soloFrames);
+ const ranges=await recoverShortChanges(intervalsFromVotes(votes),short,duration,stillCurrent);
+ const soloFrames=new Uint8Array(Math.floor(duration/SHORT_STEP));
+ const attacks=await harmonicAttacks(short,duration,stillCurrent,progress,soloFrames);
  const pieces=mergeHarmonicAttacks(ranges,attacks).filter(chord=>{
+  if(!supported(chord,evidence))return false;
   const first=Math.max(0,Math.floor((chord.start-.35)/SHORT_STEP));
   const end=Math.min(soloFrames.length,Math.ceil((chord.end+.35)/SHORT_STEP));
   let mono=0;for(let i=first;i<end;i++)mono+=soloFrames[i];
-  return end-first<8||mono<(end-first)*.86;
+  return end-first<8||mono<(end-first)*.63;
  });
- if(!stillCurrent())throw Error('Song changed. No chords were added.');
- progress(100);
- const result=addOnlyMissing(pieces,existing,buffer.duration);
- if(rootWindows.length)result.roots=guideRoots(full,low,rootWindows);
- return result;
+ if(!stillCurrent())throw Error(changed);
+ return {pieces,roots:state.withRoots?guideRoots(full,low,state.windows):undefined};
+}
+if(inWorker){
+ let state;
+ self.onmessage=async({data})=>{
+  try{
+   if(data.from===0){
+    state=createScan(data.sr,data.duration,data.windows.length>0);
+    state.windows=data.windows;
+   }
+   analyseSlice(state,data.channels,data.offset,data.from,data.to);
+   if(data.to<state.duration){self.postMessage({at:data.to});return;}
+   const result=await finishScan(state,()=>true,()=>{});
+   self.postMessage({result});
+  }catch(e){self.postMessage({error:e.message||'Chord analysis interrupted'});}
+ };
+}
+function workerScan(buffer,channels,windows,stillCurrent,progress){
+ return new Promise((resolve,reject)=>{
+  const worker=new Worker(workUrl),sr=buffer.sampleRate,duration=buffer.duration;
+  let finished=false,timer;
+  function end(error,value){
+   if(finished)return;
+   finished=true;clearTimeout(timer);worker.terminate();
+   if(error)reject(error);else resolve(value);
+  }
+  function send(from){
+   if(finished)return;
+   try{
+    if(!stillCurrent())throw Error(changed);
+    const to=Math.min(duration,from+batchSeconds),offset=Math.max(0,Math.floor((from-.5)*sr));
+    const stop=Math.min(buffer.length,Math.ceil((to+.6)*sr));
+    const audio=channels.map(c=>c.slice(offset,stop));
+    clearTimeout(timer);timer=setTimeout(()=>end(Error('Chord worker stalled')),30000);
+    worker.postMessage({channels:audio,offset,sr,duration,from,to,windows:from?[]:windows},audio.map(c=>c.buffer));
+   }catch(e){end(e);}
+  }
+  worker.onmessage=({data})=>{
+   if(finished)return;
+   if(data.error)return end(Error(data.error));
+   if(data.result)return end(null,data.result);
+   progress(Math.floor(95*data.at/duration));send(data.at);
+  };
+  worker.onerror=e=>{e.preventDefault?.();end(Error('Local worker unavailable'));};
+  worker.onmessageerror=()=>end(Error('Could not read chord result'));
+  send(0);
+ });
+}
+async function scan(buffer,{progress=()=>{},stillCurrent=()=>true,existing=[],rootWindows=[]}={}){
+ if(!buffer||!Number.isFinite(buffer.duration)||buffer.duration<2||!Number.isFinite(buffer.sampleRate))throw Error('Open a saved song with audio first.');
+ const sr=buffer.sampleRate,duration=buffer.duration,channels=[];
+ for(let i=0;i<Math.min(2,buffer.numberOfChannels);i++)channels.push(buffer.getChannelData(i));
+ if(!channels.length)throw Error('No playable audio was found.');
+ let raw,last=0;
+ const notify=n=>{if(n>last){progress(n);last=n;}};
+ if(workUrl&&typeof Worker==='function'&&duration>=8){
+  try{raw=await workerScan(buffer,channels,rootWindows,stillCurrent,notify);}
+  catch(error){if(error.message===changed||!stillCurrent())throw Error(changed);}
+ }
+ if(!raw){
+  const state=createScan(sr,duration,rootWindows.length>0);state.windows=rootWindows;
+  let previous=performance.now();
+  for(let t=0;t<duration;t++){
+   if(!stillCurrent())throw Error(changed);
+   analyseSlice(state,channels,0,t,Math.min(duration,t+1));
+   if(performance.now()-previous>=6){
+    notify(Math.floor(t/duration*92));await new Promise(resolve=>setTimeout(resolve,0));previous=performance.now();
+   }
+  }
+  raw=await finishScan(state,stillCurrent,notify);
+ }
+ if(!stillCurrent())throw Error(changed);
+ const result=addOnlyMissing(raw.pieces,existing,duration);
+ if(rootWindows.length)result.roots=raw.roots;
+ progress(100);return result;
 }
 let hooks=null,timer=0,running=false,completedSession=null,queuedSession=null;
 function queue(){
  const context=hooks?.getContext();
- if(!context?.buffer||context.session===completedSession)return;
+ if(!context?.buffer||context.buffer.duration<2||context.session===completedSession)return;
  queuedSession=context.session;
  clearTimeout(timer);timer=setTimeout(runAutomatic,1500);
 }

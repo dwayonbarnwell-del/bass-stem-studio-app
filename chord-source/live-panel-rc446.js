@@ -153,9 +153,11 @@ window.BassLiveAudio=(()=>{
     let assistContext=null;
     async function startAssist(){
       if(!context||context===assistContext||context.sampleRate!==22050||!window.BassVoiceAI||
-        !window.BASS_VOICE_ASSETS||mode.value==='solo'||mode.value==='bass')return;
+        mode.value==='solo'||mode.value==='bass')return;
       const token=generation,liveContext=assistContext=context;
       try{
+        if(!window.BASS_VOICE_ASSETS)await window.BassLoadAsset('./ai-assets-rc201.js');
+        if(token!==generation||context!==liveContext)return;
         const handle=await window.BassVoiceAI.start(context,source,d=>{
           if(token!==generation||!context||context!==liveContext||d.end<=modeStart||context.currentTime-d.end>.76)return;
           if(mode.value==='solo'||mode.value==='bass')return;
@@ -164,7 +166,7 @@ window.BassLiveAudio=(()=>{
           aiReady=true;
         },message=>{if(token===generation&&/could not|too long|unavailable/i.test(message))aiReady=false;});
         if(token!==generation)handle.stop();else ai=handle;
-      }catch(_){if(token===generation)aiReady=false;}
+      }catch(_){if(token===generation){assistContext=null;aiReady=false;}}
     }
     function releaseMic(){
       assistContext=null;

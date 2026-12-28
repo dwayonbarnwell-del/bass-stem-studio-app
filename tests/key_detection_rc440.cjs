@@ -56,7 +56,7 @@ env.transposeSemitones=2;check(env.songViewScaleAt(4),2);check(env.songViewScale
 assert.equal(env.transposeSemitones,2);check(env.originalSongKey(),9,'minor');
 check(env.savedSongScaleContext({baseScale:G,keyPrior:'D Maj',keyDetectionVersion:1}),2);
 check(env.savedSongScaleContext({baseScale:G}),7);
-assert.ok(html.includes('key-detection.js?v=rc440')&&sw.includes('key-detection.js?v=rc440'));
+assert.ok(html.includes('key-detection.js?v=rc447')&&sw.includes('key-detection.js?v=rc447'));
 assert.ok(!/matt redman|10000 reasons|10,000 reasons/i.test(code));
 console.log('PASS all 24 keys for three evidence sources, D/G conflicts in both directions, weak evidence, modulation, saved keys, corrections and transposition');
 // Close relative-key estimates must not leave a much weaker prior in place.

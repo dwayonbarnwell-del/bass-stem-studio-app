@@ -91,7 +91,8 @@ globalThis.BassKeyDetection=(()=>{
     const result={song:prior,local:sections.map(()=>null)};
     if(!(duration>0)||!Number.isFinite(duration))return result;
     const raw=sections.map(s=>s.scale?parse(s.scale):null);
-    const global=estimate(collect(chords,notes,sections,0,duration),scoreAudioKey);
+    const evidence=collect(chords,notes,sections,0,duration);
+    const global=estimate(evidence,scoreAudioKey);
     // Explicit modal labels need separate evidence. Never force them into the major/minor model.
     if(prior&&!ordinary(prior))return result;
     const votes=new Map();
@@ -108,7 +109,14 @@ globalThis.BassKeyDetection=(()=>{
     const sharedScale=global.usable&&old&&best.home>.09&&best.harmony>.55&&
       signature(best)===signature(second)&&signature(best)!==signature(old)&&
       best.score-old.score>=.16&&best.score-global.candidates[2].score>=.1&&global.margin>=.025;
-    if(global.strong||sharedScale||(global.audioOnly&&(!prior||global.margin>=.11||same(best,majority?.key))))result.song=best;
+    // Repeated tentative chords can break a tie for a new song, never replace
+    // a prior key. The pitch distribution and the chord fit must agree.
+    const corroborated=!prior&&!global.usable&&evidence.frames>=12&&evidence.weight>=duration*.08&&
+      evidence.events.length>=6&&new Set(evidence.events.map(c=>c.root)).size>=3&&
+      best.spectral>=.72&&best.harmony>=.82&&best.home>.1&&
+      global.candidates.every(c=>c===best||best.harmony-c.harmony>=.12)&&
+      (global.margin>=.025||signature(best)===signature(second)&&best.score-global.candidates[2].score>=.08);
+    if(global.strong||sharedScale||corroborated||(global.audioOnly&&(!prior||global.margin>=.11||same(best,majority?.key))))result.song=best;
     else if(!global.usable&&majority&&majority.seconds>=duration*.6&&(!prior||majority.seconds>=45))result.song=majority.key;
     if(!sections.length)return result;
     // Evaluate non-overlapping blocks independently. A held dominant or one borrowed chord is not a modulation.
