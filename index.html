@@ -12035,15 +12035,71 @@ window.BassLoadAsset=(()=>{
   const best=[...votes].sort((a,b)=>b[1]-a[1])[0];
   return {notes:notes.map(m=>names[m%12]+(Math.floor(m/12)-1)),midis:notes,chord:best&&best[1]>=d.frames*.5?best[0]:'—',hist,seconds:voiced*256/22050};
  }
- const worklet=`class VoiceCapture extends AudioWorkletProcessor{constructor(){super();this.ring=new Float32Array(43844);this.pos=0;this.count=0;this.since=0;}process(inputs,outputs){const a=inputs[0]?.[0];if(a){for(const x of a){this.ring[this.pos]=x;this.pos=(this.pos+1)%43844;}this.count+=a.length;this.since+=a.length;if(this.count>=43844&&this.since>=8820){this.since=0;const samples=new Float32Array(43844);samples.set(this.ring.subarray(this.pos));samples.set(this.ring.subarray(0,this.pos),43844-this.pos);this.port.postMessage({samples,end:(currentFrame+a.length)/sampleRate},[samples.buffer]);}}return true;}}registerProcessor('bass-voice-capture',VoiceCapture);`;
+ // The inference model always receives 22.05 kHz mono. Some devices insist
+ // on a native capture rate. Convert just the analysis branch, never the take.
+ class VoiceWindow {
+  constructor(rate,emit){
+   this.rate=rate;this.emit=emit;this.ring=new Float32Array(43844);this.next=this.ring.length;
+   this.pos=0;this.count=0;this.input=0;
+   if(rate===22050)return;
+   // Windowed sinc with a fixed bank of fractional delays. Limit high
+   // frequencies before decimation so they cannot appear as false notes.
+   this.tail=new Float32Array(256);
+   const half=this.half=Math.min(96,Math.max(16,Math.ceil(10*rate/22050)));
+   const cutoff=.45*Math.min(1,22050/rate);
+   this.filters=Array.from({length:65},(_,phase)=>{
+    const taps=new Float32Array(2*half);let sum=0;
+    for(let j=0;j<taps.length;j++){
+     const x=j-half+1-phase/64,u=Math.PI*x/half;
+     const sinc=x===0?2*cutoff:Math.sin(2*Math.PI*cutoff*x)/(Math.PI*x);
+     taps[j]=sinc*(.42+.5*Math.cos(u)+.08*Math.cos(2*u));sum+=taps[j];
+    }
+    for(let j=0;j<taps.length;j++)taps[j]/=sum;
+    return taps;
+   });
+  }
+  push(a,end){
+   if(this.rate===22050){
+    for(let i=0;i<a.length;i++){this.ring[this.pos++]=a[i];this.pos%=this.ring.length;}
+    this.count+=a.length;
+   }else{
+    for(let i=0;i<a.length;i++){
+     this.tail[this.input++&255]=a[i];
+     while(true){
+      const centre=this.count*this.rate/22050,anchor=Math.floor(centre);
+      if(anchor+this.half>=this.input)break;
+      const taps=this.filters[Math.round((centre-anchor)*64)];let value=0;
+      for(let j=0,k=anchor-this.half+1;j<taps.length;j++,k++)value+=this.tail[k&255]*taps[j];
+      this.ring[this.pos++]=value;this.pos%=this.ring.length;this.count++;
+     }
+    }
+    end-=this.input/this.rate-this.count/22050;
+   }
+   if(this.count<this.next)return;
+   this.next+=8820;
+   const samples=new Float32Array(this.ring.length);
+   samples.set(this.ring.subarray(this.pos));samples.set(this.ring.subarray(0,this.pos),this.ring.length-this.pos);
+   this.emit({samples,end});
+  }
+ }
+ const worklet=VoiceWindow.toString()+`;
+ class VoiceCapture extends AudioWorkletProcessor{
+  constructor(){super();this.capture=new VoiceWindow(sampleRate,data=>this.port.postMessage(data,[data.samples.buffer]));}
+  process(inputs){
+   const a=inputs[0]?.[0];
+   if(a)this.capture.push(a,(currentFrame+a.length)/sampleRate);
+   return true;
+  }
+ }
+ registerProcessor('bass-voice-capture',VoiceCapture);`;
  async function start(context,source,onResult,onState){
-  if(context.sampleRate!==22050)throw Error('This browser cannot start AI audio capture.');
+  if(!(context.sampleRate>=8000))throw Error('Audio input unavailable.');
   const assets=window.BASS_VOICE_ASSETS;
   const decode=s=>Uint8Array.from(atob(s),c=>c.charCodeAt(0));
   const workerUrl=URL.createObjectURL(new Blob([decode(assets.worker)],{type:'text/javascript'}));
   const workletUrl=URL.createObjectURL(new Blob([worklet],{type:'text/javascript'}));
   const worker=new Worker(workerUrl);let node=null,ready=false,busy=false,ended=false,latest=null,watchdog;
-  const stop=()=>{if(ended)return;ended=true;clearTimeout(watchdog);worker.terminate();try{source.disconnect(node);node?.disconnect();}catch(_){}URL.revokeObjectURL(workerUrl);URL.revokeObjectURL(workletUrl);};
+  const stop=()=>{if(ended)return;ended=true;clearTimeout(watchdog);worker.terminate();if(node){try{source.disconnect(node);node.disconnect();}catch(_){}}URL.revokeObjectURL(workerUrl);URL.revokeObjectURL(workletUrl);};
   const send=()=>{if(ended||!ready||busy||!latest)return;const data=latest;latest=null;let peak=0;for(const x of data.samples)peak=Math.max(peak,Math.abs(x));if(peak>.95){const gain=.95/peak;for(let i=0;i<data.samples.length;i++)data.samples[i]*=gain;}busy=true;worker.postMessage({type:'audio',...data},[data.samples.buffer]);clearTimeout(watchdog);watchdog=setTimeout(()=>{onState('AI took too long. Stop and retry.');stop();},20000);};
   worker.onmessage=({data:d})=>{
    if(ended)return;
@@ -12054,16 +12110,17 @@ window.BassLoadAsset=(()=>{
   worker.onerror=()=>{onState('AI could not load. Stop and retry; recording is still available.');stop();};
   try{
    if(context.audioWorklet){
-    await context.audioWorklet.addModule(workletUrl);
-    if(context.state==='closed'){stop();throw Error('Microphone stopped.');}
-    node=new AudioWorkletNode(context,'bass-voice-capture');node.port.onmessage=({data})=>{latest=data;send();};
-   }else{
+    try{
+     await context.audioWorklet.addModule(workletUrl);
+     if(context.state!=='closed')node=new AudioWorkletNode(context,'bass-voice-capture');
+    }catch(_){/* Some browsers block audio modules but support the local processor. */}
+   }
+   if(context.state==='closed')throw Error('Microphone stopped.');
+   if(node)node.port.onmessage=({data})=>{latest=data;send();};
+   else{
     node=context.createScriptProcessor(4096,1,1);
-    const ring=new Float32Array(43844);let pos=0,count=0,since=0;
-    node.onaudioprocess=e=>{
-     const a=e.inputBuffer.getChannelData(0);for(const x of a){ring[pos]=x;pos=(pos+1)%43844;}count+=a.length;since+=a.length;
-     if(count>=43844&&since>=8820){since=0;const samples=new Float32Array(43844);samples.set(ring.subarray(pos));samples.set(ring.subarray(0,pos),43844-pos);latest={samples,end:e.playbackTime};send();}
-    };
+    const capture=new VoiceWindow(context.sampleRate,data=>{latest=data;send();});
+    node.onaudioprocess=e=>capture.push(e.inputBuffer.getChannelData(0),e.playbackTime);
    }
    source.connect(node);node.connect(context.destination); // Capture outputs silence: no feedback.
    onState('Starting AI…');watchdog=setTimeout(()=>{onState('AI could not start. Stop and retry.');stop();},30000);
@@ -12766,7 +12823,7 @@ window.BassResponsiveLive = (()=>{
 })();
 </script>
 <script src="./chord-source/live-listener-rc446.js"></script>
-<script src="./chord-source/live-panel-rc446.js?v=rc447"></script>
+<script src="./chord-source/live-panel-rc446.js?v=rc448"></script>
 <style>html body #appRoot#appRoot#appRoot#appRoot #liveVoiceMode{width:100%!important;min-height:44px!important;margin:6px 0 10px!important;padding:6px!important;background:#163044!important;color:#fff!important;font:inherit!important;border:1px solid #6c9aa9!important;border-radius:8px!important} #liveNotes,#liveKey,#liveAIState{overflow-wrap:anywhere}</style><style>/* Scoped dialog rules override historic global heading and control rules. */
 html body #appRoot#appRoot#appRoot#appRoot#appRoot #liveAudioDialog{padding:20px!important;scroll-padding:20px!important;}
 html body #appRoot#appRoot#appRoot#appRoot#appRoot #liveTitle{display:flex!important;align-items:center!important;justify-content:center!important;min-height:48px!important;padding:12px 8px!important;margin:0 0 10px!important;line-height:1.25!important;}
@@ -15903,7 +15960,7 @@ window.BassBatch = (() => {
 
 <dialog id="pianoEditor" aria-labelledby="pianoEditTitle"><h2 id="pianoEditTitle">Correct melody note</h2><label>Note<select id="pianoPitch"></select></label><label>Start (seconds)<input id="pianoStart" type="number" min="0" step="0.01"></label><label>End (seconds)<input id="pianoEnd" type="number" min="0" step="0.01"></label><p id="pianoEditError" role="alert"></p><div class="piano-edit-actions"><button id="pianoSaveNote" type="button">Save note</button> <button id="pianoDelete" type="button">Delete note</button> <button id="pianoUndo" type="button" disabled>Undo last change</button> <button id="pianoCloseNote" type="button">Close</button></div></dialog>
 <script src="./chord-source/key-detection.js?v=rc447"></script>
-<script src="./chord-source/recovery.js?v=rc447"></script>
+<script src="./chord-source/recovery.js?v=rc448"></script>
 <script src="./ear-source/bass-register-rc292.js?v=rc365"></script>
 <script src="./ear-source/fingered-bass-rc346.js?v=rc366"></script>
 <script src="./ear-source/practice-audio-rc292.js?v=rc369"></script>
@@ -15966,7 +16023,7 @@ window.BassBatch = (() => {
 <script>
 (() => {
   'use strict';
-  const APP_VERSION='RC447';
+  const APP_VERSION='RC448';
   // Compatibility for previously saved loop projects; loop sharing has been removed.
   function validLegacySharedLoop(project){
     const r=project?.sharedLoop;
@@ -16737,7 +16794,7 @@ window.BassBatch = (() => {
         analysis:{
           ready:true,rehearsalPhrases:copyAnalysis(savedRehearsalPhrases),melody:window.BassPiano?.exportData(),structure:copyAnalysis(songStructure),bassBacking:window.BassBacking?.exportData()||importedProjectFields?.savedBacking||null,
           history:analysisHistory,manualCorrections,keyCorrections,
-          keySections:audioKeySections,keyReady:audioKeyReady,keyAudioVersion:2,baseScale:baseKey,
+          keySections:audioKeySections,keyReady:audioKeyReady,keyAudioVersion:3,baseScale:baseKey,
           keyDetectionVersion:1,keyPrior:detectedBaseScale?.scaleText||'',
           noteCount:savedNotes.length,
           scale:String(baseKey?.scaleText||'—'),
@@ -16946,7 +17003,7 @@ window.BassBatch = (() => {
       analysisHistory=(Array.isArray(project.analysis.history)?project.analysis.history:[]).slice(-5);
       manualCorrections=Array.isArray(project.analysis.manualCorrections)?project.analysis.manualCorrections:[];
       keyCorrections=Array.isArray(project.analysis.keyCorrections)?project.analysis.keyCorrections:[];
-      restoreKeyEvidence(project.analysis.keySections,project.analysis.keyReady&&project.analysis.keyAudioVersion===2);
+      restoreKeyEvidence(project.analysis.keySections,project.analysis.keyReady&&(project.analysis.keyAudioVersion===3||project.analysis.keyAudioVersion===2&&buffer.numberOfChannels===1));
       renderAnalysisHistory();
       window.BassPiano.restore(project.analysis.melody);
       noteDisplayMode=project.analysis.displayMode==='numbers'?'numbers':'notes';refreshNoteNumberToggle();
@@ -19377,10 +19434,24 @@ window.BassBatch = (() => {
     // Two observations per second. Use the energy at interpolated
     // peaks and the shared tuning of voices in each window.
     const n=4096,step=Math.max(1,Math.floor(audio.sampleRate/8000)),sr=audio.sampleRate/step;
-    const channels=Array.from({length:audio.numberOfChannels},(_,c)=>audio.getChannelData(c));
-    const win=Float64Array.from({length:n},(_,j)=>.5-.5*Math.cos(2*Math.PI*j/(n-1)));
+    // Keep the key scan available even during a partial offline update.
+    const {analysisChannels,keySpectrum}=window.BassChordRecovery||{};
+    const channels=analysisChannels&&audio.numberOfChannels<=2?analysisChannels(audio):
+      Array.from({length:audio.numberOfChannels},(_,c)=>audio.getChannelData(c));
+    const frameSamples=new Float64Array(n);
+    function standardSpectrum(){
+      const re=new Float64Array(n),im=new Float64Array(n),mag=new Float64Array(n/2+1);
+      const win=Float64Array.from({length:n},(_,j)=>.5-.5*Math.cos(2*Math.PI*j/(n-1)));
+      return frame=>{
+        for(let j=0;j<n;j++)re[j]=frame[j]*win[j];
+        im.fill(0);fftInPlace(re,im);
+        for(let k=0;k<mag.length;k++)mag[k]=re[k]*re[k]+im[k]*im[k];
+        return mag;
+      };
+    }
+    const fft=keySpectrum?keySpectrum():standardSpectrum();
+    if(!channels.length)return [];
     const blocks=Array.from({length:Math.max(1,Math.ceil(audio.duration/30))},()=>({chroma:new Float64Array(12),frames:0,observations:[],x:0,y:0,weight:0}));
-    const re=new Float64Array(n),im=new Float64Array(n),mag=new Float64Array(n/2+1);
     let last=performance.now();
     function finishBlock(block){
       const focus=Math.hypot(block.x,block.y)/Math.max(1,block.weight);
@@ -19416,19 +19487,25 @@ window.BassBatch = (() => {
       if(currentBlock&&currentBlock!==block)finishBlock(currentBlock);
       currentBlock=block;
       let power=0;
-      for(let j=0;j<n;j++){
-        let v=0;
-        for(let c=0;c<channels.length;c++)for(let k=0;k<step;k++)v+=channels[c][start+j*step+k]||0;
-        v/=channels.length*step;power+=v*v;re[j]=v*win[j];im[j]=0;
+      const left=channels[0],right=channels[1],divisor=channels.length*step;
+      if(channels.length>2){
+        for(let j=0,k=start;j<n;j++,k+=step){
+          let v=0;
+          for(const channel of channels)for(let m=0;m<step;m++)v+=channel[k+m];
+          v/=divisor;power+=v*v;frameSamples[j]=v;
+        }
+      }else{
+        for(let j=0,k=start;j<n;j++){
+          let v=0;
+          for(let m=0;m<step;m++,k++)v+=right?left[k]+right[k]:left[k];
+          v/=divisor;power+=v*v;frameSamples[j]=v;
+        }
       }
       if(power/n>1e-8){
-        fftInPlace(re,im);
-        const first=Math.ceil(50*n/sr),limit=Math.floor(1500*n/sr);
+        const mag=fft(frameSamples);
+        const first=Math.ceil(50*n/sr),limit=Math.min(mag.length-2,Math.floor(1500*n/sr));
         let top=0;
-        for(let k=first-1;k<=limit+1;k++){
-          const v=mag[k]=re[k]*re[k]+im[k]*im[k];
-          if(v>top)top=v;
-        }
+        for(let k=first-1;k<=limit+1;k++)if(mag[k]>top)top=mag[k];
         const peaks=[];
         for(let k=first;k<=limit;k++){
           const v=mag[k];

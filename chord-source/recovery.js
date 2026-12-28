@@ -4,59 +4,178 @@
 const FFT_SIZE=8192, SAMPLE_RATE=11025, STEP=.25, NEARBY_FRAMES=2, SOURCE='on-device-chord-recovery-v1';
 const NAMES=['C','C#','D','Eb','E','F','F#','G','Ab','A','Bb','B'];
 const SHORT_FFT=2048, SHORT_STEP=STEP/4, MIN_SHORT_FRAMES=4;
+// Pack even and odd samples into one half-length complex transform.
+// Only the positive frequency bins used for musical evidence are unpacked.
 function transformPlan(size){
- const bits=Math.log2(size);
- const bitReversed=new Uint16Array(size),windowValues=new Float64Array(size);
- for(let i=0;i<size;i++){
+ const half=size>>1,bits=Math.log2(half),bitReversed=new Uint16Array(half);
+ const windowValues=new Float64Array(size),cos=new Float64Array(half),sin=new Float64Array(half);
+ for(let i=0;i<half;i++){
   let value=i,reversed=0;
   for(let bit=0;bit<bits;bit++){reversed=(reversed<<1)|(value&1);value>>=1;}
   bitReversed[i]=reversed;
-  windowValues[i]=.5-.5*Math.cos(2*Math.PI*i/(size-1));
+  cos[i]=Math.cos(2*Math.PI*i/size);sin[i]=Math.sin(2*Math.PI*i/size);
  }
- return {bitReversed,windowValues,real:new Float64Array(size),imag:new Float64Array(size)};
+ for(let i=0;i<size;i++)windowValues[i]=.5-.5*Math.cos(2*Math.PI*i/(size-1));
+ const bins=Math.ceil(2260*size/SAMPLE_RATE)+3;
+ return {bitReversed,windowValues,cos,sin,real:new Float64Array(half),imag:new Float64Array(half),
+  power:new Float64Array(bins),levels:new Float32Array(bins)};
 }
 const longPlan=transformPlan(FFT_SIZE),shortPlan=transformPlan(SHORT_FFT);
-function fft(real,imag,bitReversed){
- const length=real.length;
- for(let i=0;i<length;i++){
-  const j=bitReversed[i];
-  if(j>i){const value=real[i];real[i]=real[j];real[j]=value;}
+function powerSpectrum(samples,plan){
+ const {bitReversed,windowValues,real,imag,cos,sin,power}=plan;
+ const half=real.length;
+ for(let i=0;i<half;i++){
+  const target=bitReversed[i],j=i+i;
+  real[target]=samples[j]*windowValues[j];imag[target]=samples[j+1]*windowValues[j+1];
  }
- for(let size=2;size<=length;size*=2){
-  const half=size/2,angle=-2*Math.PI/size,cos=Math.cos(angle),sin=Math.sin(angle);
-  for(let base=0;base<length;base+=size){
-   let wr=1,wi=0;
-   for(let j=0;j<half;j++){
-    const a=base+j,b=a+half,tr=wr*real[b]-wi*imag[b],ti=wr*imag[b]+wi*real[b];
-    real[b]=real[a]-tr;imag[b]=imag[a]-ti;real[a]+=tr;imag[a]+=ti;
-    const next=wr*cos-wi*sin;wi=wr*sin+wi*cos;wr=next;
+ // Two radix-2 stages per pass keep the intermediate sums in registers.
+ let width=4;
+ if((Math.log2(half)&1)!==0){
+  for(let i=0;i<half;i+=2){
+   const a=real[i],u=imag[i],b=real[i+1],v=imag[i+1];
+   real[i]=a+b;imag[i]=u+v;real[i+1]=a-b;imag[i+1]=u-v;
+  }
+  width=8;
+ }
+ for(;width<=half;width*=4){
+  const step=samples.length/width,span=width>>2;
+  for(let base=0;base<half;base+=width){
+   for(let a=base,k=0;a<base+span;a++,k+=step){
+    const b=a+span,c=b+span,d=c+span;
+    const x=cos[k],y=sin[k],xx=cos[k+k],yy=sin[k+k];
+    const br=xx*real[b]+yy*imag[b],bi=xx*imag[b]-yy*real[b];
+    const dr=xx*real[d]+yy*imag[d],di=xx*imag[d]-yy*real[d];
+    const ar=real[a]+br,ai=imag[a]+bi,er=real[a]-br,ei=imag[a]-bi;
+    const cr=real[c]+dr,ci=imag[c]+di,fr=real[c]-dr,fi=imag[c]-di;
+    const xr=x*cr+y*ci,xi=x*ci-y*cr,yr=x*fi-y*fr,yi=-x*fr-y*fi;
+    real[a]=ar+xr;imag[a]=ai+xi;real[c]=ar-xr;imag[c]=ai-xi;
+    real[b]=er+yr;imag[b]=ei+yi;real[d]=er-yr;imag[d]=ei-yi;
    }
   }
  }
+ power[0]=(real[0]+imag[0])**2;
+ for(let k=1;k<power.length;k++){
+  const a=real[k],b=real[half-k],u=imag[k],v=imag[half-k];
+  const r=a+b+cos[k]*(u+v)-sin[k]*(a-b),q=u-v-sin[k]*(u+v)-cos[k]*(a-b);
+  power[k]=.25*(r*r+q*q);
+ }
+ return power;
 }
-function extractChroma(samples,lowChroma,fullChroma){
- const size=samples.length,short=size===SHORT_FFT;
- const {bitReversed,windowValues,real,imag}=short?shortPlan:longPlan;
- imag.fill(0);const chroma=new Float64Array(12);
- for(let i=0;i<size;i++)real[i]=samples[i]*windowValues[i];
- fft(real,imag,bitReversed);
+// Share Live Audio's simultaneous chord scoring. The worker and foreground
+// fallback use the same local script. Basic gap filling can run independently.
+const inWorker=typeof WorkerGlobalScope!=='undefined'&&self instanceof WorkerGlobalScope;
+if(!globalThis.BassLiveListener){
+ try{
+  if(inWorker)importScripts('./live-listener-rc446.js');
+  else if(typeof module!=='undefined'&&module.exports)require('./live-listener-rc446.js');
+ }catch(_){}
+}
+const listener=globalThis.BassLiveListener;
+const SUFFIX={maj:'',min:'m','7':'7',maj7:'M7',min7:'m7',sus2:'sus2',sus4:'sus4',dim:'dim',min7b5:'m7b5',aug:'aug'};
+const qualityName={'':'maj',m:'min',m7:'min7',m7b5:'min7b5'};
+function voicing(power,levels,tune,focus,row,room){
+ if(!listener)return null;
+ const normal=1/(FFT_SIZE*FFT_SIZE);
+ for(let i=0;i<power.length;i++)levels[i]=10*Math.log10(power[i]*normal+1e-18);
+ const offset=focus>.55&&Math.abs(tune)<.445?tune:0;
+ let s=listener.spectrum(levels,SAMPLE_RATE,FFT_SIZE,offset);
+ // Suppress only a sustained, precisely spaced family of mains peaks.
+ if(s.mains){
+  if(s.mains!==room.hz)room.frames=0;
+  room.hz=s.mains;room.frames=Math.min(room.frames+1,12);
+ }else room.frames=Math.max(0,room.frames-1);
+ if(room.frames>=5)s=listener.spectrum(levels,SAMPLE_RATE,FFT_SIZE,offset,room.hz);
+ let max=0,count=0;
+ for(let pc=0;pc<12;pc++)max=Math.max(max,s.chroma[pc]);
+ for(let pc=0;pc<12;pc++)if(s.chroma[pc]>=max*.185&&s.chroma[pc]>.05)count++;
+ row.sparse=s.concentration>.54&&count<3;
+
+ if(s.mono>.965||s.concentration<.20||s.tones.length<3)return null;
+ const bass=s.base&&s.base.confidence>.3?s.base.midi%12:null;
+ const v=listener.rank(s.chroma,bass,null);
+ if(!v||v.share<.70||v.floor<.32||v.margin<.036||v.confidence<.69)return null;
+ const quality=qualityName[v.quality]||v.quality;
+ if(!Object.hasOwn(SUFFIX,quality))return null;
+ // A slash needs a strong, distinct low chord tone. Ignore a passing non-chord pitch.
+ const bassPc=bass!==v.root&&v.pcs.includes(bass)&&s.base.confidence>.46?bass:null;
+ return {rootPc:v.root,quality,bassPc,score:v.confidence,clarity:s.concentration*v.share};
+}
+const sameShape=(a,b)=>!!a&&!!b&&a.rootPc===b.rootPc&&a.quality===b.quality;
+function stableVoicings(evidence,duration){
+ const runs=[];
+ for(let i=0;i<evidence.length;){
+  const v=evidence[i].voicing;
+  if(!v){i++;continue;}
+  let end=i+1,agree=0,clarity=0,peak=0,bassPc=null;
+  const counts=new Uint16Array(12);
+  for(let j=i;j<evidence.length;j++){
+   const w=evidence[j].voicing;
+   if(!sameShape(v,w)){
+    if(!w&&sameShape(v,evidence[j+1]?.voicing))continue;
+    break;
+   }
+   agree++;clarity+=w.clarity;end=j+1;
+   if(w.bassPc!=null&&++counts[w.bassPc]>peak){bassPc=w.bassPc;peak=counts[bassPc];}
+  }
+  // Brief changes need especially clean simultaneous tones. A single
+  // moving bass note cannot change the name of the whole voicing.
+  const strength=clarity/agree;
+  if(agree>=2&&agree>=(end-i)*.65&&strength>=(agree===2?.69:agree===3?.48:.34)){
+   const inv=peak>=2&&peak>=agree*.60&&strength>.55?bassPc:null;
+   runs.push({rootPc:v.rootPc,quality:v.quality,bassPc:inv,score:v.score,clear:strength>.66,start:i*STEP,end:Math.min(duration,end*STEP)});
+  }
+  i=end;
+ }
+ return runs;
+}
+function lacksHarmony(piece,evidence){
+ const first=Math.max(0,Math.ceil(piece.start/STEP-.5)),end=Math.min(evidence.length,Math.ceil(piece.end/STEP-.5));
+ if(first===end&&piece.shortChange)return !!(evidence[first]?.sparse&&evidence[first-1]?.sparse);
+ let few=0,complete=0;
+ for(let j=first;j<end;j++){
+  if(evidence[j].sparse)few++;
+  if(evidence[j].voicing)complete++;
+ }
+ return end>first&&few>=(end-first)*.5&&complete<=Math.max(1,(end-first)*.3);
+}
+// Keep playback untouched. Avoid cancelling the useful signal when the
+// source was recorded in opposite polarity on two microphone channels.
+function analysisChannels(buffer){
+ if(!buffer.numberOfChannels)return [];
+ const a=buffer.getChannelData(0);
+ if(buffer.numberOfChannels===1)return [a];
+ const b=buffer.getChannelData(1);
+ if(a===b)return [a];
+ const stride=Math.max(1,Math.floor(a.length/8192));
+ let left=0,right=0,cross=0;
+ for(let i=0;i<a.length;i+=stride){left+=a[i]*a[i];right+=b[i]*b[i];cross+=a[i]*b[i];}
+ if(left+right>0&&2*cross<-.65*(left+right))return left>=right?[a]:[b];
+ return [a,b];
+}
+function keySpectrum(){
+ const plan=transformPlan(4096);
+ return frame=>powerSpectrum(frame,plan);
+}
+function extractChroma(samples,lowChroma,fullChroma,room){
+ const size=samples.length,short=size===SHORT_FFT,plan=short?shortPlan:longPlan;
+ const powers=powerSpectrum(samples,plan),chroma=new Float64Array(12);
  const peakRows=[];let strongest=0,x=0,y=0,totalWeight=0,hum=0;
  const minBin=Math.ceil((short?42:60)*size/SAMPLE_RATE),maxBin=Math.floor((short?1530:1250)*size/SAMPLE_RATE);
  for(let bin=minBin;bin<=maxBin;bin++){
-  const magnitude=real[bin]*real[bin]+imag[bin]*imag[bin];
+  const magnitude=powers[bin];
   if(magnitude>strongest)strongest=magnitude;
  }
  if(strongest<1e-6)return chroma;
  if(!short){
   let bassPower=0;
-  for(let k=Math.ceil(28*size/SAMPLE_RATE);k<=Math.floor(108*size/SAMPLE_RATE);k++)bassPower=Math.max(bassPower,real[k]*real[k]+imag[k]*imag[k]);
+  for(let k=Math.ceil(28*size/SAMPLE_RATE);k<=Math.floor(108*size/SAMPLE_RATE);k++)bassPower=Math.max(bassPower,powers[k]);
   chroma.bassPresent=bassPower>strongest*.08;
  }
  for(let bin=minBin;bin<=maxBin;bin++){
-  const power=real[bin]*real[bin]+imag[bin]*imag[bin];
-  if(power<strongest*(short?.0016:.006) || power<real[bin-1]**2+imag[bin-1]**2 || power<real[bin+1]**2+imag[bin+1]**2)continue;
-  const left=Math.log(real[bin-1]**2+imag[bin-1]**2+1e-12);
-  const right=Math.log(real[bin+1]**2+imag[bin+1]**2+1e-12);
+  const power=powers[bin];
+  if(power<strongest*(short?.0016:.006) || power<powers[bin-1] || power<powers[bin+1])continue;
+  const left=Math.log(powers[bin-1]+1e-12);
+  const right=Math.log(powers[bin+1]+1e-12);
   const centre=Math.log(power),denominator=left-2*centre+right;
   const offset=denominator?Math.max(-.5,Math.min(.5,(left-right)/(2*denominator))):0;
   const frequency=(bin+offset)*SAMPLE_RATE/size,midiFloat=69+12*Math.log2(frequency/440),midi=Math.round(midiFloat);
@@ -68,7 +187,10 @@ function extractChroma(samples,lowChroma,fullChroma){
   if(Math.abs(midiFloat-midi)>.34||midi<(short?28:36)||midi>90)continue;
   peakRows.push({frequency,midi,weight:Math.sqrt(short?power:power/strongest)});
  }
- if(totalWeight){chroma.x=x/totalWeight;chroma.y=y/totalWeight;chroma.hum=hum/totalWeight;}
+ if(totalWeight){
+  chroma.x=x/totalWeight;chroma.y=y/totalWeight;chroma.hum=hum/totalWeight;
+  chroma.voicing=voicing(powers,plan.levels,Math.atan2(y,x)/(2*Math.PI),Math.hypot(x,y)/totalWeight,chroma,room);
+ }
  // A single bass note and its overtones can outline a major chord. Apply
  // the bass reduction only when a separate pitch is present in the frame.
  const bass=short?null:peakRows.find(peak=>peak.midi<55&&peak.weight>.22);
@@ -81,9 +203,9 @@ function extractChroma(samples,lowChroma,fullChroma){
  // separate piano voice must add energy beyond that single harmonic series.
  let fundamental=null;
  for(let k=Math.ceil(27*size/SAMPLE_RATE);short&&k<=Math.floor(1530*size/SAMPLE_RATE);k++){
-  const power=real[k]*real[k]+imag[k]*imag[k];
-  if(power<strongest*.08||power<=real[k-1]**2+imag[k-1]**2||power<real[k+1]**2+imag[k+1]**2)continue;
-  const l=Math.log(real[k-1]**2+imag[k-1]**2+1e-12),c=Math.log(power),r=Math.log(real[k+1]**2+imag[k+1]**2+1e-12);
+  const power=powers[k];
+  if(power<strongest*.08||power<=powers[k-1]||power<powers[k+1])continue;
+  const l=Math.log(powers[k-1]+1e-12),c=Math.log(power),r=Math.log(powers[k+1]+1e-12);
   const offset=Math.max(-.5,Math.min(.5,.5*(l-r)/(l+r-2*c||1)));
   fundamental={hz:(k+offset)*SAMPLE_RATE/size,level:Math.sqrt(short?power:power/strongest)};
   break;
@@ -133,8 +255,8 @@ function classify(evidence){
   for(let pitch=0;pitch<12;pitch++)values[pitch]/=total;
   let best=null,second=-Infinity;
   for(const template of templates){
-   const inside=template.pitches.reduce((sum,p)=>sum+values[p],0);
-   const lowest=Math.min(...template.pitches.map(p=>values[p]));
+   const [a,b,c]=template.pitches;
+   const inside=values[a]+values[b]+values[c],lowest=Math.min(values[a],values[b],values[c]);
    if(lowest<.025)continue;
    const score=inside+.10*values[template.rootPc]+.05*lowest-.30*(1-inside);
    if(!best||score>best.score){second=best?.score??-Infinity;best={rootPc:template.rootPc,quality:template.quality,score,coverage:inside};}
@@ -249,9 +371,10 @@ function mergeHarmonicAttacks(ranges,attacks){
  function append(chord,start,end){
   if(end<=start)return;
   const previous=result[result.length-1];
-  if(previous&&previous.end===start&&previous.rootPc===chord.rootPc&&previous.quality===chord.quality){
+  if(previous&&previous.end===start&&previous.rootPc===chord.rootPc&&previous.quality===chord.quality&&(previous.bassPc??null)===(chord.bassPc??null)){
    previous.end=end;
    if(chord.shortChange)previous.shortChange=true;
+   if(chord.clear)previous.clear=true;
   }else result.push({...chord,start,end});
  }
  let index=0,cursor=0;
@@ -330,30 +453,36 @@ async function recoverShortChanges(ranges,short,duration,stillCurrent){
 function addOnlyMissing(candidateRanges,savedChords,duration){
  // Saved chords, especially manually corrected ones, always take precedence.
  const old=(Array.isArray(savedChords)?savedChords:[]).filter(c=>c&&c.source!==SOURCE||c?.manual===true);
- const occupied=old.filter(c=>Number.isFinite(Number(c.start))&&Number.isFinite(Number(c.end))&&c.end>c.start)
+ const occupied=old.filter(c=>Number.isFinite(Number(c.start))&&Number.isFinite(Number(c.end))&&Number(c.end)>Number(c.start))
    .sort((a,b)=>Number(a.start)-Number(b.start));
+ // Merge occupied spans once, then find the first possible conflict for
+ // each candidate. Saved rows are never edited, even when they overlap.
+ const blocked=[];
+ for(const c of occupied){
+  const a=Number(c.start),b=Number(c.end),last=blocked.at(-1);
+  if(last&&a<=last.end)last.end=Math.max(last.end,b);
+  else blocked.push({start:a,end:b});
+ }
  const added=[];
  for(const candidate of candidateRanges){
-  let pieces=[{start:candidate.start,end:Math.min(duration,candidate.end)}];
-  for(const prior of occupied){
-   if(Number(prior.start)>=candidate.end)break;
-   if(Number(prior.end)<=candidate.start)continue;
-   const next=[];
-   for(const part of pieces){
-    if(Number(prior.end)<=part.start||Number(prior.start)>=part.end){next.push(part);continue;}
-    if(Number(prior.start)>part.start)next.push({start:part.start,end:Number(prior.start)});
-    if(Number(prior.end)<part.end)next.push({start:Number(prior.end),end:part.end});
-   }
-   pieces=next;
-   if(!pieces.length)break;
+  let lo=0,hi=blocked.length;
+  while(lo<hi){const m=(lo+hi)>>>1;if(blocked[m].end<=candidate.start)lo=m+1;else hi=m;}
+  const pieces=[],until=Math.min(duration,candidate.end);
+  let cursor=candidate.start;
+  for(let i=lo;i<blocked.length&&blocked[i].start<until;i++){
+   const prior=blocked[i];
+   if(prior.start>cursor)pieces.push({start:cursor,end:prior.start});
+   cursor=Math.max(cursor,prior.end);
+   if(cursor>=until)break;
   }
+  if(cursor<until)pieces.push({start:cursor,end:until});
   for(const part of pieces){
    const minimum=candidate.shortChange===true?3*SHORT_STEP:2*STEP;
    if(part.end-part.start<minimum-.0005)continue;
-   const quality=candidate.quality,rootPc=candidate.rootPc;
+   const {quality,rootPc,bassPc=null}=candidate;
    added.push({start:Number(part.start.toFixed(3)),end:Number(part.end.toFixed(3)),rootPc,quality,
-     label:NAMES[rootPc]+(quality==='min'?'m':quality==='dim'?'dim':''),confidence:Number(Math.min(.86,Math.max(.71,Number.isFinite(candidate.score)?.66+.6*candidate.score:Number(candidate.confidence)||.71)).toFixed(3)),
-     ...(candidate.shortChange===true?{shortChange:true}:{}),evidenceVersion:'local-chord-v1',uncertain:true,manual:false,bassPc:null,source:SOURCE});
+     label:NAMES[rootPc]+(SUFFIX[quality]||'')+(bassPc==null?'':'/'+NAMES[bassPc]),confidence:Number(Math.min(.86,Math.max(.71,Number.isFinite(candidate.score)?.66+.6*candidate.score:Number(candidate.confidence)||.71)).toFixed(3)),
+     ...(candidate.shortChange===true?{shortChange:true}:{}),evidenceVersion:'local-chord-v1',uncertain:true,manual:false,bassPc,source:SOURCE});
   }
  }
  return {added,old};
@@ -378,38 +507,69 @@ function guideRoots(evidence,low,windows){
 // A single worker handles one song, receiving only small overlapping slices.
 // Keep pitch evidence, never a second full copy of the recording.
 const workUrl=typeof document!=='undefined'&&document.currentScript?.src;
-const inWorker=typeof WorkerGlobalScope!=='undefined'&&self instanceof WorkerGlobalScope;
+
 const batchSeconds=6;
 const changed='Song changed. No chords were added.';
+const samplingPlan=(sr,size)=>{
+ const ratio=sr/SAMPLE_RATE;
+ if(Number.isInteger(ratio)||sr%32)return null;
+ // At 48 and 96 kHz all frame centres fall on source samples.
+ const indices=new Int32Array(size),mix=new Float64Array(size);
+ for(let i=0;i<size;i++){
+  const position=(i-size/2)*ratio;
+  indices[i]=Math.floor(position);mix[i]=position-indices[i];
+ }
+ return {indices,mix};
+};
 function analyseSlice(state,channels,offset,from,to){
  const {sr,duration,evidence,short,full,low,withRoots}=state;
- const ratio=sr/SAMPLE_RATE,frame=new Float32Array(FFT_SIZE),brief=new Float32Array(SHORT_FFT);
- function read(target,centre){
+ const ratio=sr/SAMPLE_RATE,frame=state.frame,brief=state.brief;
+ const left=channels[0],right=channels[1];
+ function read(target,centre,plan){
   const start=centre*sr-target.length*ratio/2;
-  for(let n=0;n<target.length;n++){
-   const pos=start+n*ratio,absolute=Math.floor(pos),index=absolute-offset,fraction=pos-absolute;
-   if(index<0||index+1>=channels[0].length){target[n]=0;continue;}
-   let value=0;
-   for(let c=0;c<channels.length;c++)value+=channels[c][index]*(1-fraction)+channels[c][index+1]*fraction;
-   target[n]=value/channels.length;
+  const first=Math.max(0,Math.ceil((offset-start)/ratio));
+  const last=Math.min(target.length,Math.ceil((offset+left.length-1-start)/ratio));
+  if(first>0)target.fill(0,0,first);
+  if(last<target.length)target.fill(0,Math.max(0,last));
+  if(Number.isInteger(ratio)){
+   let i=Math.floor(start)-offset+first*ratio;
+   const mix=start-Math.floor(start),keep=1-mix;
+   if(!right){
+    for(let j=first;j<last;j++,i+=ratio)target[j]=left[i]*keep+left[i+1]*mix;
+   }else{
+    for(let j=first;j<last;j++,i+=ratio)target[j]=((left[i]+right[i])*keep+(left[i+1]+right[i+1])*mix)*.5;
+   }
+  }else if(plan){
+   const {indices,mix}=plan,base=Math.round(centre*sr)-offset;
+   for(let j=first;j<last;j++){
+    const i=base+indices[j],p=mix[j],a=left[i]*(1-p)+left[i+1]*p;
+    target[j]=right?(a+right[i]*(1-p)+right[i+1]*p)*.5:a;
+   }
+  }else{
+   for(let j=first;j<last;j++){
+    const pos=start+j*ratio,whole=Math.floor(pos),i=whole-offset,p=pos-whole;
+    const a=left[i]*(1-p)+left[i+1]*p;
+    target[j]=right?(a+right[i]*(1-p)+right[i+1]*p)*.5:a;
+   }
   }
  }
  // Sample on the global time grid, even across chunk boundaries.
  const end=Math.min(Math.ceil(duration/STEP),Math.ceil(to/STEP));
  for(let i=evidence.length;i<end;i++){
-  read(frame,(i+.5)*STEP);
+  read(frame,(i+.5)*STEP,state.wideMix);
   const b=withRoots?new Float64Array(12):undefined,f=withRoots?new Float64Array(12):undefined;
-  evidence.push(extractChroma(frame,b,f));
+  evidence.push(extractChroma(frame,b,f,state.room));
   if(b){low.push(b);full.push(f);}
  }
  const endShort=to>=duration?Math.floor(duration/SHORT_STEP)+1:Math.ceil(to/SHORT_STEP);
  for(let i=short.length;i<endShort;i++){
-  read(brief,(i+.5)*SHORT_STEP);
+  read(brief,(i+.5)*SHORT_STEP,state.shortMix);
   short.push(extractChroma(brief));
  }
 }
 function createScan(sr,duration,withRoots){
- return {sr,duration,withRoots,short:[],evidence:[],low:[],full:[]};
+ return {sr,duration,withRoots,frame:new Float32Array(FFT_SIZE),brief:new Float32Array(SHORT_FFT),
+  wideMix:samplingPlan(sr,FFT_SIZE),shortMix:samplingPlan(sr,SHORT_FFT),room:{hz:0,frames:0},short:[],evidence:[],low:[],full:[]};
 }
 // Continuous speech and mechanical hum can accidentally outline a triad.
 // Check for a common tuning in the surrounding passage before filling a gap.
@@ -441,8 +601,11 @@ async function finishScan(state,stillCurrent,progress){
  const ranges=await recoverShortChanges(intervalsFromVotes(votes),short,duration,stillCurrent);
  const soloFrames=new Uint8Array(Math.floor(duration/SHORT_STEP));
  const attacks=await harmonicAttacks(short,duration,stillCurrent,progress,soloFrames);
- const pieces=mergeHarmonicAttacks(ranges,attacks).filter(chord=>{
+ const broad=mergeHarmonicAttacks(ranges,attacks);
+ const pieces=mergeHarmonicAttacks(broad,stableVoicings(evidence,duration)).filter(chord=>{
   if(!supported(chord,evidence))return false;
+  if(chord.clear)return true;
+  if(lacksHarmony(chord,evidence))return false;
   const first=Math.max(0,Math.floor((chord.start-.35)/SHORT_STEP));
   const end=Math.min(soloFrames.length,Math.ceil((chord.end+.35)/SHORT_STEP));
   let mono=0;for(let i=first;i<end;i++)mono+=soloFrames[i];
@@ -499,8 +662,7 @@ function workerScan(buffer,channels,windows,stillCurrent,progress){
 }
 async function scan(buffer,{progress=()=>{},stillCurrent=()=>true,existing=[],rootWindows=[]}={}){
  if(!buffer||!Number.isFinite(buffer.duration)||buffer.duration<2||!Number.isFinite(buffer.sampleRate))throw Error('Open a saved song with audio first.');
- const sr=buffer.sampleRate,duration=buffer.duration,channels=[];
- for(let i=0;i<Math.min(2,buffer.numberOfChannels);i++)channels.push(buffer.getChannelData(i));
+ const sr=buffer.sampleRate,duration=buffer.duration,channels=analysisChannels(buffer);
  if(!channels.length)throw Error('No playable audio was found.');
  let raw,last=0;
  const notify=n=>{if(n>last){progress(n);last=n;}};
@@ -559,7 +721,7 @@ function init({getContext,apply}={}){
  if(typeof getContext!=='function'||typeof apply!=='function')return;
  hooks={getContext,apply};queue();
 }
-const api={init,queue,scan,addOnlyMissing};
+const api={init,queue,scan,addOnlyMissing,analysisChannels,keySpectrum};
 if(typeof window!=='undefined')window.BassChordRecovery=api;
 if(typeof module!=='undefined'&&module.exports)module.exports=api;
 })();

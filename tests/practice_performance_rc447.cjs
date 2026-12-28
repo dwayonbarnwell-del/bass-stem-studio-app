@@ -11,7 +11,7 @@ for(const [,attributes,code] of html.matchAll(/<script([^>]*)>([\s\S]*?)<\/scrip
  if(!code.trim()||attributes.includes('application/'))continue;
  new vm.Script(code,{filename:attributes.trim()||'index.html'});
 }
-for(const p of ['chord-source/recovery.js?v=rc447','chord-source/live-panel-rc446.js?v=rc447','fretflow-source/controls.js?v=rc447','ai-source/studio-samples-rc447.js']){
+for(const p of ['chord-source/recovery.js?v=rc448','chord-source/live-panel-rc446.js?v=rc448','fretflow-source/controls.js?v=rc447','ai-source/studio-samples-rc447.js']){
  assert.ok(sw.includes(p)&&html.includes(p));new vm.Script(read(p.split('?')[0]));
 }
 assert.ok(!html.includes('window.BassPianoSamples=')&&!html.includes('src="./ai-assets-rc201.js"'));

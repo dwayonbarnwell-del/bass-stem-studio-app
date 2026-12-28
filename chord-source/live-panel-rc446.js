@@ -150,27 +150,31 @@ window.BassLiveAudio=(()=>{
       set(elapsed,clock((now-(recording()?recordStart:listenStart))/1000));
       if(recording()&&now-recordStart>=3600000)void stop('One hour recorded. Save this take.');
     }
-    let assistContext=null;
+    let assistContext=null,assistRun=0;
+    function stopAssist(){
+      assistRun++;assistContext=null;ai?.stop();ai=null;aiReady=false;
+    }
     async function startAssist(){
-      if(!context||context===assistContext||context.sampleRate!==22050||!window.BassVoiceAI||
-        mode.value==='solo'||mode.value==='bass')return;
-      const token=generation,liveContext=assistContext=context;
+      if(mode.value==='solo'||mode.value==='bass'){stopAssist();return;}
+      if(!context||context===assistContext||!window.BassVoiceAI)return;
+      const token=generation,run=++assistRun,liveContext=assistContext=context;
+      const current=()=>run===assistRun&&token===generation&&context===liveContext;
       try{
         if(!window.BASS_VOICE_ASSETS)await window.BassLoadAsset('./ai-assets-rc201.js');
-        if(token!==generation||context!==liveContext)return;
+        if(!current())return;
         const handle=await window.BassVoiceAI.start(context,source,d=>{
-          if(token!==generation||!context||context!==liveContext||d.end<=modeStart||context.currentTime-d.end>.76)return;
+          if(!current()||d.end<=modeStart||context.currentTime-d.end>.76)return;
           if(mode.value==='solo'||mode.value==='bass')return;
           const evidence=window.BassResponsiveLive.model(d,{lead:mode.value!=='harmony'});
           detector.model(d,context.currentTime,evidence);
           aiReady=true;
-        },message=>{if(token===generation&&/could not|too long|unavailable/i.test(message))aiReady=false;});
-        if(token!==generation)handle.stop();else ai=handle;
-      }catch(_){if(token===generation){assistContext=null;aiReady=false;}}
+        },message=>{if(current()&&/could not|too long|unavailable/i.test(message))stopAssist();});
+        if(!current())handle.stop();else ai=handle;
+      }catch(_){if(current())stopAssist();}
     }
     function releaseMic(){
-      assistContext=null;
-      clearInterval(timer);timer=null;ai?.stop();ai=null;aiReady=false;
+      stopAssist();
+      clearInterval(timer);timer=null;
       if(stream){for(const track of stream.getTracks()){track.onended=null;track.stop();}stream=null;}
       try{source?.disconnect();analyser?.disconnect();}catch(_){}
       source=null;analyser=null;
