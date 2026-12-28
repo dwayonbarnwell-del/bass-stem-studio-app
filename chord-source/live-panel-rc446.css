@@ -1,0 +1,54 @@
+/* Scoped to Live Audio, including the large text preference on phones. */
+@layer bass-live {
+ #liveAudioDialog{width:min(580px,calc(100vw - 16px))!important;max-width:calc(100vw - 16px)!important;
+  max-height:calc(100dvh - 16px)!important;padding:clamp(10px,3.6vw,20px)!important;overscroll-behavior:contain}
+ #liveAudioDialog [hidden]{display:none!important}
+ #liveAudioDialog .live-head,#liveAudioDialog .live-signal,#liveAudioDialog .live-tonality{display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap}
+ #liveAudioDialog #liveTitle{margin:0!important;min-height:0!important;padding:0!important;font-size:1.32em!important}
+ #liveAudioDialog #liveElapsed{color:#b1cadb;font-variant-numeric:tabular-nums;font-weight:700}
+ #liveAudioDialog #liveClose{width:auto!important;min-height:42px!important;padding:6px 15px!important;margin:0!important;background:#563245!important}
+ #liveAudioDialog .live-choices{display:grid;grid-template-columns:minmax(0,1.24fr) minmax(0,1fr);gap:8px;margin-top:12px}
+ #liveAudioDialog select{min-width:0!important;width:100%!important;color:#fff!important;background-color:#163044!important;border:1px solid #608198!important;margin:0!important;padding:6px!important;min-height:45px!important;font:inherit!important;font-size:clamp(13px,.96em,18px)!important;font-weight:650!important;text-align:center!important;border-radius:10px!important}
+ #liveAudioDialog #livePracticeKey{background:#103834!important;border-color:#568f86!important}
+ #liveAudioDialog #liveReadout{display:block!important;text-align:center!important;margin:10px 0!important;padding:12px!important;line-height:1.25!important}
+ #liveAudioDialog .live-tonality{min-height:26px;gap:4px}
+ #liveAudioDialog #liveKey{font-size:1.25em!important;font-weight:760;color:#91f3cd;text-align:left}
+ #liveAudioDialog #liveKeyState,#liveAudioDialog #liveAIState{color:#bed0dd;font-size:.9em!important}
+ #liveAudioDialog #liveScale{display:grid;grid-template-columns:repeat(7,minmax(0,1fr));gap:4px;margin:9px 0 0;font-size:1em;font-weight:700}
+ #liveAudioDialog #liveScale>span{padding:4px 0;border:1px solid #446374;border-radius:7px;color:#d9ecf6;background:#122537}
+ #liveAudioDialog #liveScale>span:first-child{color:#98f4d4;border-color:#479583;background:#11483f}
+ #liveAudioDialog #liveScale>span::before{content:attr(data-degree);display:block;color:#a8c3d5;font-size:.8em;font-weight:600}
+ #liveAudioDialog #liveScale>span.sounding{color:#fff5ce;border-color:#ffcf77;background:#5a421c}
+ #liveAudioDialog #liveScale>span.sounding::before{color:#ffdc8b}
+ #liveAudioDialog .live-primary{display:flex;align-items:center;justify-content:center;flex-direction:column;gap:3px;padding:9px 0;min-height:84px}
+ #liveAudioDialog #liveChord{display:block!important;font-size:clamp(32px,2.65em,58px)!important;color:#fcfdff;overflow-wrap:anywhere;font-weight:800}
+ #liveAudioDialog #liveDetail,#liveAudioDialog #liveParts span{display:block;color:#b9d5e7;font-size:.94em}
+ #liveAudioDialog #liveDegree{color:#ffdc8b;font-size:1.08em;font-weight:750;min-height:1.25em}
+ #liveAudioDialog #liveParts{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+ #liveAudioDialog #liveParts>div{padding:7px 2px;background:#0d2030;border:1px solid #335064;border-radius:10px}
+ #liveAudioDialog #liveParts strong{display:block;font-size:1.3em;font-weight:750;margin-top:2px;white-space:normal}
+ #liveAudioDialog #liveNotes{color:#cee1ff}
+ #liveAudioDialog #liveBassNote{color:#97ebd1}
+ #liveAudioDialog .live-buttons{display:grid!important;grid-template-columns:repeat(3,minmax(0,1fr))!important;gap:7px!important;grid-auto-rows:1fr!important;margin:8px 0!important}
+ #liveAudioDialog .live-buttons button{padding:7px 3px!important;min-height:46px!important;white-space:normal!important;overflow-wrap:anywhere!important}
+ #liveAudioDialog .live-controls button{min-height:50px!important}
+ #liveAudioDialog #liveListen{background:#22624e!important;border-color:#63bca2!important}
+ #liveAudioDialog #liveStop{background:#493864!important}
+ #liveAudioDialog #liveMeterLabel{flex:1;max-width:235px;min-width:90px!important;gap:5px!important;margin:0!important;font-size:.88em}
+ #liveAudioDialog #liveLevel{width:60px!important;min-width:35px;max-width:155px}
+ #liveAudioDialog #liveStatus{font-size:.92em!important;color:#ffd994;text-align:center}
+ #liveAudioDialog #liveTrail{display:grid;grid-template-columns:minmax(70px,23%) minmax(0,1fr);gap:6px;align-items:center;margin:12px 0}
+ #liveAudioDialog #liveTrailType{font-size:.87em!important;padding:2px!important}
+ #liveAudioDialog #liveHistory{display:flex!important;gap:4px;min-width:0;overflow-x:auto!important;max-height:none!important;margin:0!important;line-height:1.25!important;scrollbar-width:thin}
+ #liveAudioDialog #liveHistory>span{background:#192f42;border:1px solid #365568;border-radius:8px;min-height:44px;flex:1;min-width:2.25em;text-align:center;display:flex;justify-content:center;flex-direction:column;align-items:center;white-space:nowrap;font-size:.91em;font-weight:650;padding:1px 3px}
+ #liveAudioDialog #liveHistory>span:last-child{background:#225175;border-color:#80beec}
+ #liveAudioDialog #liveHistory small{font-size:.92em!important;color:#ffdb83}
+ #liveAudioDialog #liveRecovery{font-size:.85em!important;margin-bottom:0!important;text-align:center}
+ #liveAudioDialog #liveReplay{width:100%;margin-top:5px}
+ @media(max-width:370px){
+  #liveAudioDialog #liveReadout{padding:8px!important}
+  #liveAudioDialog .live-choices{gap:5px}
+  #liveAudioDialog #liveParts strong{font-size:1.12em}
+  #liveAudioDialog #liveHistory>span{min-width:2em;font-size:.84em}
+ }
+}

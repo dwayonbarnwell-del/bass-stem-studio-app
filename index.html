@@ -12432,7 +12432,7 @@ window.BassRecovery=(()=>{
 })();
 window.BassMidi=notes=>{
  const vlq=n=>{let a=[n&127];while(n>>=7)a.unshift((n&127)|128);return a;};
- const events=[];for(const n of notes){if(n.end-n.start<.08)continue;let m=n.midi-12;while(m<28)m+=12;while(m>67)m-=12;events.push({t:Math.round(n.start*960),b:[0x90,m,90]},{t:Math.round(n.end*960),b:[0x80,m,0]});}
+ const events=[];for(const n of notes){if(n.end-n.start<.08)continue;let m=n.midi;if(!n.nativePitch){m-=12;while(m<28)m+=12;while(m>67)m-=12;}events.push({t:Math.round(n.start*960),b:[0x90,m,90]},{t:Math.round(n.end*960),b:[0x80,m,0]});}
  events.sort((a,b)=>a.t-b.t||a.b[0]-b.b[0]);let last=0,track=[0,0xff,0x51,3,7,0xa1,0x20,0,0xc0,33];for(const e of events){track.push(...vlq(e.t-last),...e.b);last=e.t;}track.push(0,0xff,0x2f,0);const len=track.length;return new Blob([new Uint8Array([77,84,104,100,0,0,0,6,0,0,0,1,1,224,77,84,114,107,(len>>>24)&255,(len>>>16)&255,(len>>>8)&255,len&255,...track])],{type:'audio/midi'});
 };
 </script><script id="rc171-rhythm">window.BassRhythm=(()=>{
@@ -12734,260 +12734,8 @@ window.BassResponsiveLive = (()=>{
  return Object.freeze({rank,levels,spectrum,model,createFollower});
 })();
 </script>
-<script id="rc167-live-script">/* RC168: AI-assisted local live audio. No microphone audio is uploaded by this module. */
-window.BassLiveAudio = (()=>{
-  let restoreSaved;
-  function init({loadRecording,pausePlayer,isBusy,exportMP3}){
-    const $=id=>document.getElementById(id),dialog=$('liveAudioDialog'),player=$('liveReplay');
-    let stream=null,context=null,source=null,analyser=null,recorder=null,timer=null,generation=0,pending=false,finishing=false,importing=false;
-    let autoCandidate='',autoCount=0,autoHarmony=false,clipping=false;
-    let ai=null,latestRms=0,aiOrigin=0,history=[],lastAIEnd=-1,aiNotes='',aiKey='Gathering notes',quietSince=0;
-    const worshipFollow=window.BassWorshipLive.createFollower();
-    const chordFollow=window.BassResponsiveLive.createFollower();
-    let leadSeen=-Infinity,lastLead=null,inputWarning=false;
-    let fft,timeData,smooth=new Float64Array(12),lastTick=0,candidate='',candidateSince=0,shown='—';
-    let chunks=[],audioBlob=null,audioURL='',downloaded=true,recordStart=0,listenStart=0,recordEnd=0,recordName='',events=[],lastEvent=null,stopPromise=null,resolveStop=null;
-    let recovering=true,exporting=false,humNotes=[],humLastTime=-1,feedbackTotal=0,feedbackMatch=0;
-    const state=$('liveStatus'),chord=$('liveChord'),detail=$('liveDetail'),elapsed=$('liveElapsed'),meter=$('liveLevel');
-    const clock=t=>{t=Math.max(0,Math.floor(t));return Math.floor(t/60)+':'+String(t%60).padStart(2,'0')};
-    function recording(){return !!recorder&&recorder.state==='recording';}
-    function sync(){
-      const active=!!stream,busy=pending||finishing||importing||recovering||exporting;
-      $('liveListen').disabled=active||busy;
-      $('liveRecord').disabled=recording()||busy||typeof MediaRecorder==='undefined';
-      $('liveStop').disabled=!(active||pending)||finishing;
-      $('liveSave').disabled=!audioBlob||recording()||busy;
-      $('liveMP3').disabled=!audioBlob||active||busy;
-      $('liveMidi').disabled=!humNotes.length||active||busy;
-      $('liveForget').disabled=active||busy;
-      $('liveUse').disabled=!audioBlob||active||busy;
-      $('liveSaveChords').disabled=!events.length||active||busy;
-      player.hidden=!audioBlob||recording()||finishing;
-      $('openLiveAudio').innerHTML=recording()?'<span>Recording</span> <span>audio</span>':active?'<span>Listening</span> <span>live</span>':'<span>Live</span> <span>audio</span>';
-    }
-    function appendEvent(label,seconds){
-      if(!recording())return;
-      seconds=Math.max(0,seconds);
-      if(lastEvent){seconds=Math.max(seconds,lastEvent.end);lastEvent.end=seconds;if(lastEvent.chord===label&&lastEvent.notes===aiNotes&&lastEvent.key===aiKey)return;}
-      lastEvent={start:seconds,end:seconds,chord:label,notes:aiNotes,key:aiKey,provisional:true};events.push(lastEvent);
-      const rows=events.slice(-6).map(e=>clock(e.start)+'  '+(e.chord==='—'?(e.notes||'Unclear / silence'):e.chord+' ?'));
-      $('liveHistory').textContent=rows.join('\n');
-    }
-    function show(label,kind,now){
-      shown=label;chord.textContent=label==='—'?'—':label+' ?';
-      const messages={quiet:'Waiting for music',notes:'More notes needed for a chord',unclear:'Chord unclear',chord:'Provisional chord'};
-      detail.textContent=messages[kind]||'Listening';
-      appendEvent(label,(now-recordStart)/1000);
-    }
-    function renderListening(now){
-      const mode=$('liveVoiceMode').value,seconds=context?.currentTime||0;
-      if(seconds-leadSeen>1.6)lastLead=null;
-      aiNotes=lastLead?.note||'';
-      $('liveNotes').hidden=mode!=='auto';
-      $('liveNotes').textContent='Lead note: '+(aiNotes||'—');
-      if(mode==='solo'){
-        shown='—';chord.textContent=aiNotes||'—';
-        detail.textContent=aiNotes?'Voice note (estimate)':'Listening for a voice';
-        appendEvent('—',(now-recordStart)/1000);
-      }else{
-        const current=chordFollow.state(seconds);
-        show(current.chord,current.chord==='—'?'notes':'chord',now);
-        detail.textContent=current.chord==='—'?'Listening for a chord':current.held?'Last chord · listening…':'Basic chord (estimate)';
-      }
-      if(inputWarning)detail.textContent+=' · Sound is very loud';
-    }
-    function tick(){
-      if(!analyser||!context)return;
-      const now=performance.now(),seconds=context.currentTime;
-      if(now-lastTick>1500){chordFollow.clear();worshipFollow.clear();lastLead=null;leadSeen=-Infinity;}
-      lastTick=now;
-      analyser.getFloatTimeDomainData(timeData);
-      const quality=window.BassResponsiveLive.levels(timeData);
-      latestRms=quality.rms;clipping=quality.severe;inputWarning=quality.warning;
-      meter.value=Math.min(1,Math.sqrt(Math.max(0,latestRms)));
-      if(quality.quiet){
-        if(!quietSince)quietSince=now;
-        if(now-quietSince>=1100){chordFollow.clear();worshipFollow.clear();lastLead=null;}
-      }else{
-        quietSince=0;
-        if($('liveVoiceMode').value!=='solo'&&!clipping){
-          analyser.getFloatFrequencyData(fft);
-          const evidence=window.BassResponsiveLive.spectrum(fft,context.sampleRate,analyser.fftSize);
-          chordFollow.update({...evidence,source:'spectrum'},seconds);
-        }
-      }
-      renderListening(now);
-      elapsed.textContent=clock((now-(recording()?recordStart:listenStart))/1000);
-      if(recording()&&now-recordStart>=3600000)void stop('One-hour recording complete. Save it before starting another.');
-    }
-    function releaseMic(){
-      clearInterval(timer);timer=null;ai?.stop();ai=null;worshipFollow.clear();chordFollow.clear();lastLead=null;leadSeen=-Infinity;$('liveAIState').textContent='Stopped';
-      if(stream){for(const track of stream.getTracks()){track.onended=null;track.stop();}stream=null;}
-      try{source?.disconnect();analyser?.disconnect();}catch(_){}
-      source=null;analyser=null;
-      const old=context;context=null;if(old&&old.state!=='closed')void old.close().catch(()=>{});
-      meter.value=0;
-    }
-    async function listen(){
-      if(stream)return true;if(pending||finishing||importing||recovering||exporting)return false;
-      if(!window.isSecureContext||!navigator.mediaDevices?.getUserMedia){state.textContent='Open the hosted app over HTTPS to use your microphone.';return false;}
-      const token=++generation;pending=true;state.textContent='Allow microphone access to start.';sync();
-      let acquired=null,ctx=null;
-      try{
-        pausePlayer();player.pause();
-        const AudioCtx=window.AudioContext||window.webkitAudioContext;
-        ctx=new AudioCtx({sampleRate:22050});await ctx.resume();
-        acquired=await navigator.mediaDevices.getUserMedia({audio:{channelCount:{ideal:1},echoCancellation:false,noiseSuppression:false,autoGainControl:false},video:false});
-        if(token!==generation){acquired.getTracks().forEach(t=>t.stop());await ctx.close();return false;}
-        context=ctx;stream=acquired;source=context.createMediaStreamSource(stream);analyser=context.createAnalyser();
-        analyser.fftSize=8192;analyser.smoothingTimeConstant=0;source.connect(analyser);
-        fft=new Float32Array(analyser.frequencyBinCount);timeData=new Float32Array(analyser.fftSize);
-        smooth.fill(0);candidate='';shown='—';chord.textContent='—';detail.textContent='Waiting for music';listenStart=performance.now();lastTick=listenStart;
-        stream.getTracks().forEach(t=>{t.onended=()=>void stop('Microphone disconnected. Any recording is ready to save.');});
-        state.textContent='Listening on this device.';timer=setInterval(tick,100);
-        autoCandidate='';autoCount=0;autoHarmony=false;history=[];lastAIEnd=-1;aiNotes='';aiKey='Gathering notes';quietSince=0;worshipFollow.clear();chordFollow.clear();lastLead=null;leadSeen=-Infinity;aiOrigin=performance.now()-context.currentTime*1000;
-        $('liveNotes').textContent='Lead note: —';$('liveKey').textContent='Key: gathering notes';
-        const liveContext=context; // Keep live listening focused; no extra timing/pitch coach.
-        void (async()=>{try{
-          const handle=await window.BassVoiceAI.start(context,source,d=>{
-            if(token!==generation||!context||context!==liveContext)return;
-            const age=context.currentTime-d.end;
-            // Late model results must not erase the faster chord display.
-            if(age>2){$('liveAIState').textContent='Listening';return;}
-            const mode=$('liveVoiceMode').value;
-            const evidence=window.BassResponsiveLive.model(d,{lead:mode!=='harmony'});
-            const focus=worshipFollow.update(evidence,d.end);
-            if(latestRms>=.0025&&!clipping){
-              if(focus.lead){lastLead=focus.lead;leadSeen=context.currentTime;}
-              if(mode!=='solo'&&age<.95&&evidence.chord!=='—')
-                chordFollow.update({...evidence,source:'model'},context.currentTime);
-            }
-            $('liveAIState').textContent='Listening';
-            renderListening(performance.now());
-          },message=>{if(token===generation)$('liveAIState').textContent=message;});
-          if(token!==generation)handle.stop();else ai=handle;
-        }catch(_){if(token===generation)$('liveAIState').textContent='AI unavailable. Recording still works.';}})();
-        return token===generation;
-      }catch(error){
-        acquired?.getTracks().forEach(t=>t.stop());if(ctx&&ctx.state!=='closed')await ctx.close().catch(()=>{});
-        if(token===generation){releaseMic();state.textContent=error.name==='NotAllowedError'?'Microphone access was not allowed. Enable it in your browser and try again.':error.name==='NotFoundError'?'No microphone found. Connect one and try again.':'Could not open the microphone. Check that another app is not using it.';}
-        return false;
-      }finally{if(token===generation){pending=false;sync();}}
-    }
-    async function record(){
-      if(recording()||pending||finishing||importing||recovering||exporting)return;
-      if(typeof MediaRecorder==='undefined'){state.textContent='Recording is not supported in this browser. Try Chrome, Edge or Safari.';return;}
-      if(audioBlob&&!downloaded&&!await BassDialog.confirm('This take has not been saved. Cancel to save it first.',{title:'Replace recording',accept:'Replace',danger:true}))return;
-      if(!await listen())return;
-      try{
-        const types=['audio/webm;codecs=opus','audio/mp4','audio/ogg;codecs=opus','audio/webm'];
-        const type=types.find(t=>MediaRecorder.isTypeSupported(t));
-        const next=new MediaRecorder(stream,type?{mimeType:type}:undefined);
-        const nextChunks=[];let chunkIndex=0;
-        const recoveryError=()=>{$('liveRecovery').textContent='Recovery unavailable. Save this take.';};
-        const takeName='Bass_Studio_Live_'+new Date().toISOString().replace(/[:.]/g,'-');
-        const recordToken=generation;pending=true;sync();
-        if(recordToken!==generation||!stream){pending=false;sync();return;}
-        await window.BassRecovery.begin({name:takeName,mime:next.mimeType,complete:false}).catch(recoveryError);
-        if(recordToken!==generation||!stream){pending=false;sync();return;}pending=false;
-        next.ondataavailable=e=>{if(e.data.size){nextChunks.push(e.data);void window.BassRecovery.chunk(chunkIndex++,e.data,takeName).catch(recoveryError);}};
-        next.onerror=()=>{void stop('Recording was interrupted. Save any audio recovered below.');};
-        next.onstop=()=>{
-          if(!recordEnd)recordEnd=performance.now();
-          releaseMic();chord.textContent='—';detail.textContent='Stopped';
-          if(lastEvent)lastEvent.end=Math.max(lastEvent.start,(recordEnd-recordStart)/1000);
-          const mime=next.mimeType||nextChunks[0]?.type||'application/octet-stream';
-          audioBlob=nextChunks.length?new Blob(nextChunks,{type:mime}):null;
-          void window.BassRecovery.finish({name:recordName,mime,complete:true,events,humNotes,duration:(recordEnd-recordStart)/1000}).catch(recoveryError);
-          chunks=[];recorder=null;finishing=false;
-          if(audioURL)URL.revokeObjectURL(audioURL);audioURL='';
-          if(audioBlob){audioURL=URL.createObjectURL(audioBlob);player.src=audioURL;player.load();downloaded=false;}
-          else{state.textContent='No audio was captured. Please try recording again.';player.removeAttribute('src');}
-          sync();resolveStop?.();resolveStop=null;stopPromise=null;
-        };
-        next.start(1000);
-        recorder=next;chunks=nextChunks;events=[];lastEvent=null;recordStart=performance.now();recordEnd=0;
-        recordName=takeName;humNotes=[];humLastTime=-1;feedbackTotal=0;feedbackMatch=0;
-        $('liveHistory').textContent='';elapsed.textContent='0:00';state.textContent='Recording…';
-        appendEvent(shown,0);sync();
-      }catch(error){pending=false;state.textContent='Could not start recording. Live listening is still available.';sync();}
-    }
-    async function stop(message='Stopped.'){
-      if(finishing)return stopPromise;
-      ++generation;pending=false;
-      const active=recorder;
-      if(active){
-        recordEnd=performance.now();finishing=true;
-        stopPromise=new Promise(resolve=>{resolveStop=resolve;});
-        if(active.state!=='inactive')active.stop();
-      }
-      releaseMic();chord.textContent='—';detail.textContent='Stopped';state.textContent=message;sync();
-      if(active)return stopPromise;
-    }
-    function download(blob,name){const url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download=name;document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),60000);}
-    function extension(){const type=audioBlob?.type||'';return /mp4/.test(type)?'m4a':/ogg/.test(type)?'ogg':/webm/.test(type)?'webm':'audio';}
-    $('openLiveAudio').onclick=()=>{dialog.showModal();dialog.scrollTop=0;sync();};
-    $('liveListen').onclick=()=>void listen();$('liveRecord').onclick=()=>void record();$('liveStop').onclick=()=>void stop();
-    $('liveClose').onclick=async()=>{await stop('Stopped.');player.pause();dialog.close();};
-    dialog.addEventListener('cancel',e=>{e.preventDefault();$('liveClose').click();});
-    $('liveSave').onclick=()=>{if(audioBlob){download(audioBlob,recordName+'.'+extension());downloaded=true;state.textContent='Audio download started.';}};
-    $('liveMP3').onclick=async()=>{
-      if(!audioBlob||exporting)return;exporting=true;sync();state.textContent='Making MP3…';
-      try{const blob=await exportMP3(audioBlob);download(blob,recordName+'.mp3');downloaded=true;state.textContent='MP3 download started.';}
-      catch(e){state.textContent='MP3 unavailable. Save audio still works.';}finally{exporting=false;sync();}
-    };
-    $('liveMidi').onclick=()=>download(window.BassMidi(humNotes),recordName+'_Bass.mid');
-    $('livePracticeKey').onchange=()=>{feedbackTotal=feedbackMatch=0;$('liveFeedback').textContent='';};
-    $('liveForget').onclick=async()=>{
-      if(stream||pending||finishing||importing||recovering||exporting)return;
-      if(!await BassDialog.confirm('Delete this saved take from this browser? Save a copy first if you need it.',{title:'Delete recording',accept:'Delete take',danger:true}))return;recovering=true;sync();
-      try{await window.BassRecovery.clear();audioBlob=null;humNotes=[];events=[];player.pause();player.removeAttribute('src');if(audioURL)URL.revokeObjectURL(audioURL);audioURL='';downloaded=true;state.textContent='Saved take deleted.';sync();}catch(e){state.textContent='Could not delete the saved take.';}finally{recovering=false;sync();}
-    };
-    $('liveSaveChords').onclick=()=>{
-      const rows=['Start seconds,End seconds,Chord,Notes,Key,Status',...events.map(e=>[e.start.toFixed(3),e.end.toFixed(3),e.chord==='—'?'Unclear':e.chord,e.notes||'',e.key||'','Provisional'].join(','))];
-      download(new Blob([rows.join('\r\n')],{type:'text/csv;charset=utf-8'}),recordName+'_Chords.csv');
-    };
-    $('liveUse').onclick=async()=>{
-      if(!audioBlob||stream||importing)return;
-      if(isBusy()){state.textContent='Wait for the current import or analysis to finish first.';return;}
-      if(!await BassDialog.confirm('Save your current song first. Analysing this recording may upload it to your analysis service.',{title:'Load recording',accept:'Load audio'}))return;
-      importing=true;sync();state.textContent='Loading recording…';
-      try{player.pause();const ok=await loadRecording(new File([audioBlob],recordName+'.'+extension(),{type:audioBlob.type}));
-        state.textContent=ok?'Recording loaded. Use Analyse Bass for the full analysis.':'Could not load this recording. You can still save the audio.';
-        if(ok)dialog.close();
-      }catch(_){state.textContent='Could not load this recording. You can still save the audio.';}
-      finally{importing=false;sync();}
-    };
-    const selectMode=()=>{
-      if(!['auto','solo','harmony'].includes($('liveVoiceMode').value))$('liveVoiceMode').value='auto';
-      worshipFollow.clear();chordFollow.clear();lastLead=null;leadSeen=-Infinity;aiNotes='';aiKey='';
-      $('livePractice').hidden=true;$('liveNotes').hidden=$('liveVoiceMode').value!=='auto';
-      $('liveNotes').textContent='Lead note: —';chord.textContent='—';
-      detail.textContent=$('liveVoiceMode').value==='solo'?'Listening for a voice':'Listening for a chord';
-      try{localStorage.setItem('bassLiveModeRC209',$('liveVoiceMode').value);}catch{}
-    };
-    try{const saved=localStorage.getItem('bassLiveModeRC209');if(['auto','solo','harmony'].includes(saved))$('liveVoiceMode').value=saved;}catch{}
-    $('liveVoiceMode').onchange=selectMode;selectMode();
-    window.addEventListener('beforeunload',e=>{if(recording()||finishing||(audioBlob&&!downloaded)){e.preventDefault();e.returnValue='';}});
-    window.addEventListener('pagehide',()=>void stop('Microphone off.'));
-    restoreSaved=async saved=>{
-      if(stream||pending||finishing||importing||recovering||exporting)throw Error('Stop live audio first.');
-      if(!(saved.blob instanceof Blob)||!saved.blob.size)throw Error('No audio in this recovery copy.');
-      recovering=true;sync();try{
-        const {blob,...meta}=saved;await BassRecovery.replace(meta,blob);
-        player.pause();if(audioURL)URL.revokeObjectURL(audioURL);audioBlob=blob;recordName=saved.name;events=saved.events||[];humNotes=saved.humNotes||[];audioURL=URL.createObjectURL(blob);player.src=audioURL;player.load();downloaded=false;elapsed.textContent=clock(saved.duration||0);state.textContent='Recording restored. Open Live audio to play or save.';
-      }finally{recovering=false;sync();}
-    };
-    void window.BassRecovery.restore().then(saved=>{
-      if(!saved)return;audioBlob=saved.blob;recordName=saved.name;events=saved.events||[];humNotes=saved.humNotes||[];
-      audioURL=URL.createObjectURL(audioBlob);player.src=audioURL;player.load();downloaded=false;
-      elapsed.textContent=clock(saved.duration||0);state.textContent=saved.complete?'Recording restored.':'Interrupted take recovered. Check playback.';
-      $('openLiveAudio').innerHTML='<span>Recovered</span> <span>audio</span>';
-    }).catch(()=>{$('liveRecovery').textContent='Recovery unavailable. Save your recording.';}).finally(()=>{recovering=false;sync();});
-    sync();
-  }
-  return Object.freeze({init,restoreSaved:s=>restoreSaved(s)});
-})();</script>
+<script src="./chord-source/live-listener-rc446.js"></script>
+<script src="./chord-source/live-panel-rc446.js"></script>
 <style>html body #appRoot#appRoot#appRoot#appRoot #liveVoiceMode{width:100%!important;min-height:44px!important;margin:6px 0 10px!important;padding:6px!important;background:#163044!important;color:#fff!important;font:inherit!important;border:1px solid #6c9aa9!important;border-radius:8px!important} #liveNotes,#liveKey,#liveAIState{overflow-wrap:anywhere}</style><style>/* Scoped dialog rules override historic global heading and control rules. */
 html body #appRoot#appRoot#appRoot#appRoot#appRoot #liveAudioDialog{padding:20px!important;scroll-padding:20px!important;}
 html body #appRoot#appRoot#appRoot#appRoot#appRoot #liveTitle{display:flex!important;align-items:center!important;justify-content:center!important;min-height:48px!important;padding:12px 8px!important;margin:0 0 10px!important;line-height:1.25!important;}
@@ -13300,7 +13048,8 @@ html body #appRoot#appRoot#appRoot#appRoot#appRoot#appRoot#appRoot#appRoot#appRo
 
 html body #appRoot#appRoot#appRoot#appRoot#appRoot#appRoot#appRoot#appRoot#appRoot#appRoot#appRoot#appRoot#appRoot#appRoot#appRoot#appRoot#appRoot#appRoot#appRoot#appRoot#appRoot#appRoot#appRoot#appRoot#appRoot#appRoot#appRoot#appRoot#appRoot#appRoot #settingsClose{background:#274b60!important;color:#fff!important;border:1px solid #638b9a!important;border-radius:10px!important;}
 </style>
-<style id="rc209-live-focus">#liveAudioDialog #liveKey,#liveAudioDialog #coachPanel,#liveAudioDialog #livePractice{display:none!important}#liveAudioDialog #liveNotes[hidden]{display:none!important}</style>
+<style>#liveAudioDialog #coachPanel{display:none!important}</style>
+<link rel="stylesheet" href="./chord-source/live-panel-rc446.css">
 <link rel="stylesheet" href="./song-reference/chords.css?v=rc438">
 <link rel="stylesheet" href="./ai-source/lyrics-ux.css">
 <link rel="stylesheet" href="./library-source/saved-audio-match.css">
@@ -14075,19 +13824,42 @@ html body :is(#phrasePanel,#rehearsalPhrases)>select[aria-label="Phrase labels"]
 </dialog>
 
 <dialog id="liveAudioDialog" aria-labelledby="liveTitle">
- <h2 id="liveTitle">Live Audio</h2>
+ <div class="live-head"><h2 id="liveTitle">Live Audio</h2><output id="liveElapsed" aria-label="Elapsed time">0:00</output><button type="button" id="liveClose">Close</button></div>
+ <div class="live-choices">
+  <select id="liveVoiceMode" aria-label="Listen for">
+   <option value="auto" selected>Voice + band</option>
+   <option value="solo">Voice only</option>
+   <option value="harmony">Band chords</option>
+   <option value="keys">Keyboard lead</option>
+   <option value="bass">Bass guitar</option>
+  </select>
+  <select id="livePracticeKey" aria-label="Choose or detect key">
+   <option value="auto">Auto key</option>
+   <option value="lock" disabled>Lock current key</option>
+   <option value="reset">Reset detection</option>
+  </select>
+ </div>
+ <div id="liveReadout">
+  <div class="live-tonality"><span id="liveKey">Key &amp; scale</span><span id="liveKeyState">Auto</span></div>
+  <div id="liveScale" aria-label="Scale notes"></div>
+  <div class="live-primary">
+   <span id="liveDetail">Chord</span>
+   <strong id="liveChord">—</strong>
+   <span id="liveDegree"></span>
+  </div>
+  <div id="liveParts">
+   <div><span id="liveLeadLabel">Lead</span><strong id="liveNotes">—</strong></div>
+   <div><span id="liveLowLabel">Bass</span><strong id="liveBassNote">—</strong></div>
+  </div>
+ </div>
+ <div class="live-signal"><label id="liveMeterLabel">Level <meter id="liveLevel" min="0" max="1" value="0"></meter></label><small id="liveAIState"></small></div>
+ <div class="live-buttons live-controls"><button id="liveListen" type="button">Listen</button><button id="liveRecord" type="button">Record</button><button id="liveStop" type="button" disabled>Stop</button></div>
  <p id="liveStatus" role="status"></p>
- <label for="liveVoiceMode">Input</label><select id="liveVoiceMode"><option value="solo">Lead notes (singer or speaker)</option><option value="auto" selected>Lead singer + band chords</option><option value="harmony">Instruments: basic chords</option></select>
- <div id="liveReadout"><strong id="liveChord" aria-label="Detected chord">—</strong><span id="liveDetail">Stopped</span><span id="liveNotes">Lead note: —</span><span id="liveKey">Key: gathering notes</span><small id="liveAIState">AI starts when you listen.</small><output id="liveElapsed" aria-label="Elapsed time">0:00</output></div>
- <label id="liveMeterLabel">Input level <meter id="liveLevel" min="0" max="1" value="0"></meter></label>
- <div class="live-buttons"><button id="liveListen" type="button">Listen</button><button id="liveRecord" type="button">Record</button><button id="liveStop" type="button" disabled>Stop</button></div>
- 
- <pre id="liveHistory" aria-label="Recent recorded chord changes"></pre>
+ <div id="liveTrail"><select id="liveTrailType" aria-label="Recent changes"><option value="chord">Chords</option><option value="lead">Lead</option><option value="bass">Bass</option></select><div id="liveHistory" aria-label="Last five changes"></div></div>
  <audio id="liveReplay" controls playsinline hidden></audio>
  <div class="live-buttons"><button id="liveSave" type="button" disabled>Save audio</button><button id="liveUse" type="button" disabled>Load audio</button><button id="liveSaveChords" type="button" disabled>Save chords</button></div>
- <div class="live-buttons"><button id="liveMP3" type="button">Save MP3</button><button id="liveMidi" type="button">Save bass MIDI</button><button id="liveForget" type="button">Delete take</button></div>
-<details id="coachPanel"><summary>Tuning / timing</summary><p id="coachPitch">Press Listen, then play one clear note.</p><div class="coach-grid"><label>Beat (BPM)<input id="coachBpm" type="number" min="40" max="240" value="80"></label><label>Delay (ms)<input id="coachOffset" type="number" min="-300" max="300" value="0"></label></div><div class="live-buttons"><button id="coachBeat" type="button" disabled>Start beat</button><button id="coachCalibrate" type="button" disabled>Calibrate</button></div><p id="coachTiming">Use headphones. Timing is an estimate.</p><small>Calibration: play 8 attacks on the beat. Play one attack per beat for feedback.</small></details><div id="livePractice" hidden><label>Practice scale<select id="livePracticeKey"><option value="off">Off</option><option value="0:0">C major</option><option value="1:0">C# major</option><option value="2:0">D major</option><option value="3:0">Eb major</option><option value="4:0">E major</option><option value="5:0">F major</option><option value="6:0">F# major</option><option value="7:0">G major</option><option value="8:0">Ab major</option><option value="9:0">A major</option><option value="10:0">Bb major</option><option value="11:0">B major</option><option value="0:1">C minor</option><option value="1:1">C# minor</option><option value="2:1">D minor</option><option value="3:1">Eb minor</option><option value="4:1">E minor</option><option value="5:1">F minor</option><option value="6:1">F# minor</option><option value="7:1">G minor</option><option value="8:1">Ab minor</option><option value="9:1">A minor</option><option value="10:1">Bb minor</option><option value="11:1">B minor</option></select></label><p id="liveFeedback"></p><small>Hum one note at a time. MIDI: one octave lower, fitted to bass range. Feedback: scale fit only.</small></div><p id="liveRecovery" class="live-help">Recovery on in this browser. Download a backup.</p>
- <button id="liveClose" type="button">Close</button>
+ <div class="live-buttons"><button id="liveMP3" type="button" disabled>Save MP3</button><button id="liveMidi" type="button" disabled>Save MIDI</button><button id="liveForget" type="button" disabled>Delete take</button></div>
+<details id="coachPanel"><summary>Tuning / timing</summary><p id="coachPitch">Press Listen, then play one clear note.</p><div class="coach-grid"><label>Beat (BPM)<input id="coachBpm" type="number" min="40" max="240" value="80"></label><label>Delay (ms)<input id="coachOffset" type="number" min="-300" max="300" value="0"></label></div><div class="live-buttons"><button id="coachBeat" type="button" disabled>Start beat</button><button id="coachCalibrate" type="button" disabled>Calibrate</button></div><p id="coachTiming">Use headphones. Timing is an estimate.</p><small>Calibration: play 8 attacks on the beat. Play one attack per beat for feedback.</small></details><p id="liveRecovery" class="live-help">Estimates only. Recordings stay in this browser until you save or load them.</p>
 </dialog>
   <div class="grid source-below">
     <aside class="card" id="sourceCard">
@@ -16147,7 +15919,7 @@ window.BassBatch = (() => {
 <script>
 (() => {
   'use strict';
-  const APP_VERSION='RC445';
+  const APP_VERSION='RC446';
   // Compatibility for previously saved loop projects; loop sharing has been removed.
   function validLegacySharedLoop(project){
     const r=project?.sharedLoop;
@@ -22396,7 +22168,7 @@ window.BassBatch = (() => {
   window.BassSoundCheck.init({pause:()=>{pause();document.getElementById('liveReplay').pause();},busy:()=>!document.getElementById('liveStop').disabled});
   window.BassChordReview.init({get:()=>({buffer,session:songSession,busy:aiBusy||songImportBusy,rows:detectedChordChanges.filter(c=>Number.isFinite(c.start)&&Number.isFinite(c.end)&&c.end>c.start&&!c.manual&&(c.uncertain||!reliableChord(c))).map(c=>({item:c,start:c.start,end:c.end,label:chordDisplayLabel(c)}))}),pause,edit:item=>openAnalysisEditor('chord',item)});
 
-  window.BassLiveAudio.init({exportMP3:async blob=>{const c=new AudioContext({sampleRate:44100});try{return await encodeAudioBufferForAnalysis(await c.decodeAudioData(await blob.arrayBuffer()),192);}finally{await c.close();}},loadRecording:file=>loadAudioFile(file),pausePlayer:pause,isBusy:()=>aiBusy||songImportBusy});
+  window.BassLiveAudio.init({relativeNumbers:()=>numberingConvention==='relative-major',exportMP3:async blob=>{const c=new AudioContext({sampleRate:44100});try{return await encodeAudioBufferForAnalysis(await c.decodeAudioData(await blob.arrayBuffer()),192);}finally{await c.close();}},loadRecording:file=>loadAudioFile(file),pausePlayer:pause,isBusy:()=>aiBusy||songImportBusy});
 
   window.BassLyrics.init({importAudio:importAudioCheckingLibrary,get:()=>({buffer,session:songSession,title:loadedProjectName||objectName||activeAudioFile?.name||'',artist:'',time:displayTime(),live:document.getElementById('openLiveAudio').textContent!=='Live audio',chords:detectedChordChanges.filter(reliableChord).map(c=>({...c,label:chordDisplayLabel(c)}))}),pause,play,seek:seekTo,changed:updateProjectButtons});
   setPracticeVisualMode('timeline');
